@@ -33,13 +33,10 @@ if not os.environ.get("TELEGRAM_CHAT_ID"):
 # environment (set below, before import). The chdir is defense-in-depth so
 # any future hard-coded relative path also lands in the sandbox instead of
 # silently clobbering the live bot's state files.
-SANDBOX = Path(tempfile.mkdtemp(prefix="tradeedge_tests_"))
-os.environ["SIGNALS_FILE"] = str(SANDBOX / "signals.json")
-os.environ["POSITIONS_FILE"] = str(SANDBOX / "data" / "positions.json")
-os.environ["TRADES_FILE"] = str(SANDBOX / "data" / "trade_history.json")
-os.environ["SIGNALS_DATA_DIR"] = str(SANDBOX / "data" / "signals")
-(SANDBOX / "data").mkdir(parents=True, exist_ok=True)
-os.chdir(SANDBOX)
+# conftest.py (imported by pytest before this module) created the sandbox,
+# exported it via TRADEEDGE_TEST_SANDBOX, pointed the tracker paths at it
+# and chdir'd into it.
+SANDBOX = Path(os.environ["TRADEEDGE_TEST_SANDBOX"])
 
 from config import Config  # noqa: E402
 from scanner import CryptoScanner  # noqa: E402
@@ -111,7 +108,7 @@ def test_check_entries_emits_flip_candle_open(monkeypatch, config):
                 "candle_time": "2026-08-31T20:00:00+00:00",
             },
             "BBBUSDT": {
-                "close": 100.0, "ema200": 110.0, "atr": 2.0,
+                "close": 100.0, "ema200": 110.0, "atr": 2.5,
                 "supertrend_value": 105.0, "dir": -1, "flip": -1,
                 "flip_candle_open": pd.Timestamp("2026-08-31 16:00"),
                 "candle_time": "2026-08-31T20:00:00+00:00",
@@ -144,10 +141,25 @@ def test_open_position_accepts_signal(tmp_path, config, synthetic_signal):
     assert pos["symbol"] == "BTCUSDT"
     assert pos["entry"] == 65000.0
     assert "params" in pos, "position should snapshot strategy params"
-    assert pos["params"]["trail_atr_mult"] == 3.5
+    assert pos["params"]["trail_atr_mult"] == 2.75
+    assert pos["params"]["trail_start_r"] == 0.5
+    # Round-9: BUY snapshots the longer 144-bar time stop
+    assert pos["params"]["time_stop_bars"] == 144
 
 
 # ─── 3. process_exits checks the entry bar against the stop ─────────────
+
+
+def test_open_position_short_uses_short_time_stop(config, synthetic_signal):
+    pt = PositionTracker.__new__(PositionTracker)
+    pt.config = config
+    pt.positions = {}
+    pt.history = []
+    pt._save = staticmethod(lambda *a, **k: None)
+    sig = dict(synthetic_signal, symbol="ETHUSDT", direction="SELL")
+    pos = pt.open_position(sig)
+    assert pos is not None
+    assert pos["params"]["time_stop_bars"] == config.time_stop_bars == 60
 
 
 def test_process_exits_checks_entry_bar(config):
@@ -620,7 +632,7 @@ def test_process_exits_replay_is_causal(config):
         "entry_time": base[0].isoformat(),
         "interval": "4h",
         "initial_stop": 97.5, "trail_stop": 97.5,
-        "params": {},
+        "params": {"trail_atr_mult": 3.5},
     }
     pt.positions["CUSDT"] = dict(pos)
 
@@ -799,7 +811,7 @@ def test_check_entries_breadth_gate(config):
 def test_config_round5b_defaults(config):
     """The round-5b knobs exist and default to the deployed values."""
     assert config.skip_sunday is True
-    assert config.breadth_gate == pytest.approx(0.15)
+    assert config.breadth_gate == pytest.approx(0.0)
 
 
 # ─── 18. Signal quality tiers ─────────────────────────────────────────────
@@ -815,7 +827,7 @@ def _md(symbol: str, direction: str, breadth: float) -> dict:
             symbol: {
                 "close": 100.0,
                 "ema200": 90.0 if direction in ("LONG", "BUY") else 110.0,
-                "atr": 2.0,
+                "atr": 2.5,
                 "supertrend_value": 95.0 if flip == 1 else 105.0,
                 "dir": flip, "flip": flip,
                 "flip_candle_open": pd.Timestamp("2026-08-31 16:00"),
@@ -900,7 +912,10 @@ def test_close_mode_ignores_wick_and_exits_on_close(config):
         "interval": "4h",
         "initial_stop": 90.0, "trail_stop": 90.0,
         "entry_anchored": True,
-        "params": {},
+        # Isolate the close-triggered chandelier from the static disaster
+        # net: the 80 wick would legitimately trigger the resting 12% stop
+        # (88) on the exchange, which has its own regression test below.
+        "params": {"disaster_stop_mult": 0},
     }
     # scan 1: bars 0-2 — bar 2's low (80) pierces the stop but the close
     # (101.5) recovers fully above it -> no exit
@@ -949,7 +964,7 @@ def test_rolling_trail_ratchets_with_current_atr(config):
         "interval": "4h",
         "initial_stop": 85.0, "trail_stop": 85.0,
         "entry_anchored": True,
-        "params": {},
+        "params": {"trail_atr_mult": 3.5},
     }
     exits, _ = pt.process_exits({
         "interval": "4h", "btc_dir": 1, "breadth": 0.5,
@@ -975,7 +990,7 @@ def test_open_position_persists_disaster_stop(config, synthetic_signal):
     pt.history = []
     pos = pt.open_position(synthetic_signal)
     assert pos is not None
-    expected = 65000.0 - min(6.0 * 1500.0, 0.12 * 65000.0)   # -> 57200.0
+    expected = 65000.0 - min(6.0 * 1500.0, 0.10 * 65000.0)   # -> 58500.0
     assert abs(pos["disaster_stop"] - expected) < 1e-6
     assert pos["params"]["stop_trigger_mode"] == "close"
     assert pos["params"]["trail_atr_mode"] == "rolling"
@@ -988,4 +1003,210 @@ def test_round6_config_defaults(config):
     assert config.trail_atr_mode == "rolling"
     assert config.trail_atr_period == 14
     assert config.disaster_stop_mult == pytest.approx(6.0)
-    assert config.disaster_stop_cap == pytest.approx(0.12)
+    assert config.disaster_stop_cap == pytest.approx(0.10)
+
+
+# ─── realized-P/L income paging (heatmap / monthly chart source) ─────────
+
+
+@pytest.fixture
+def income_api(monkeypatch):
+    """Fake /fapi/v1/income implementing the real endpoint's contract:
+    without a time window only the LAST 7 DAYS come back; a windowed query
+    returns records with startTime <= time <= endTime (most recent `limit`);
+    any request missing startTime or endTime records a violation."""
+    import api_server as api
+
+    calls = {"n": 0, "violations": []}
+
+    def install(records):
+        calls["n"] = 0
+        calls["violations"] = []
+
+        def fake(path, params):
+            assert path == "/fapi/v1/income"
+            calls["n"] += 1
+            if "startTime" not in params or "endTime" not in params:
+                calls["violations"].append(dict(params))
+                return []          # the real thing silently returns 7 days
+            s, e = int(params["startTime"]), int(params["endTime"])
+            assert e - s <= 7 * 86400 * 1000 + 1, "window exceeds 7 days"
+            sub = [r for r in records if s <= int(r["time"]) <= e]
+            sub.sort(key=lambda r: int(r["time"]), reverse=True)
+            return sub[: int(params.get("limit", 100))]
+
+        monkeypatch.setattr(api, "_signed_futures_get", fake)
+        # serve-stale semantics: reset the whole cache, not just expiry —
+        # leftover data from a previous test would be served instantly
+        api._realized_pnl_cache["expires"] = 0.0
+        api._realized_pnl_cache["data"] = None
+        api._realized_pnl_cache["refreshing"] = False
+        return calls
+
+    return install
+
+
+def test_realized_pnl_covers_full_history(income_api):
+    """The income fetch must page explicit <=7-day windows back to the
+    account's first record. The first version sent no time window: the
+    endpoint's default response is only the LAST 7 DAYS, so one short page
+    ended the loop and the P/L heatmap showed a trailing week (Sep 2026:
+    -5.03 over 8 records) instead of the real month (+7.70 over 80)."""
+    import api_server as api
+
+    day_ms = 86400 * 1000
+    now = int(time.time() * 1000)
+    # records 30 and 20 days back — far beyond a 7-day default window
+    records = [
+        {"income": "2.50", "time": now - 30 * day_ms, "symbol": "OLDUSDT"},
+        {"income": "-1.00", "time": now - 20 * day_ms, "symbol": "MIDUSDT"},
+        {"income": "0.40", "time": now - 2 * day_ms, "symbol": "NEWUSDT"},
+    ]
+    calls = income_api(records)
+    data = api._fetch_realized_pnl()
+    assert data is not None
+    assert data["usd"] == pytest.approx(1.90)
+    assert data["count"] == 3
+    days = {d["date"] for d in data["days"]}
+    old = time.strftime("%Y-%m-%d", time.gmtime((now - 30 * day_ms) / 1000))
+    assert old in days, "records older than 7 days missing from the days series"
+    assert not calls["violations"], "windowed query sent without startTime"
+    assert 2 <= calls["n"] <= 40
+
+
+def test_realized_pnl_stops_at_account_start(income_api):
+    """Only recent records -> paging stops after a couple of empty windows
+    instead of grinding to the 365-day lookback cap (8 empty windows
+    = ~52 days of silence conclude the account has no older history)."""
+    import api_server as api
+
+    now = int(time.time() * 1000)
+    records = [
+        {"income": "1.00", "time": now - 3600 * 1000, "symbol": "AUSDT"},
+        {"income": "0.50", "time": now - 2 * 86400 * 1000, "symbol": "BUSDT"},
+    ]
+    calls = income_api(records)
+    data = api._fetch_realized_pnl()
+    assert data["usd"] == pytest.approx(1.50)
+    assert calls["n"] <= 12
+
+
+def test_realized_pnl_saturated_window_keeps_paging(income_api):
+    """>limit records inside one window: the loop must re-query the window's
+    older remainder instead of dropping records (or duplicating them)."""
+    import api_server as api
+
+    now = int(time.time() * 1000)
+    minute = 60 * 1000
+    # 1200 records packed into ~20 hours -> the first 1000-cap window must
+    # be re-queried; totals must include every record exactly once
+    records = [
+        {"income": "0.01", "time": now - (i + 1) * minute, "symbol": "BUSY"}
+        for i in range(1200)
+    ]
+    income_api(records)
+    data = api._fetch_realized_pnl()
+    assert data["count"] == 1200
+    assert data["usd"] == pytest.approx(12.00)
+
+
+# ─── 19. Corrupt state files are FATAL, never silently reset ─────────────
+
+
+def test_position_tracker_load_fails_hard_on_corrupt_file(tmp_path):
+    """A positions.json that exists but can't be parsed must raise — the
+    old behavior returned {} and the next save overwrote the real book
+    (fatal for a live bot)."""
+    p = tmp_path / "positions.json"
+    p.write_text("{ this is not json", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        PositionTracker._load(str(p), {})
+
+
+def test_signal_tracker_load_fails_hard_on_corrupt_file(tmp_path, monkeypatch,
+                                                        config):
+    import signal_tracker as st
+    p = tmp_path / "signals.json"
+    p.write_text("not json at all", encoding="utf-8")
+    monkeypatch.setattr(st, "SIGNALS_FILE", str(p))
+    with pytest.raises(RuntimeError):
+        st.SignalTracker(config)
+
+
+def test_missing_state_file_loads_default(tmp_path):
+    """A genuinely missing file is a clean first run — default, no raise."""
+    p = tmp_path / "missing.json"
+    assert PositionTracker._load(str(p), {"ok": True}) == {"ok": True}
+
+
+def test_position_tracker_save_retries_then_raises(tmp_path, monkeypatch):
+    """_save retries 3x (Windows os.replace loses races to antivirus/sync
+    tools) and only then raises, so the caller can resync memory/disk."""
+    import position_tracker as pt
+
+    monkeypatch.setattr(pt.time, "sleep", lambda s: None)
+    target = tmp_path / "out" / "positions.json"
+    calls = {"n": 0}
+
+    def failing_replace(src, dst):
+        calls["n"] += 1
+        raise PermissionError("file held by antivirus (simulated)")
+
+    monkeypatch.setattr(pt.os, "replace", failing_replace)
+    with pytest.raises(IOError):
+        pt.PositionTracker._save(str(target), {"a": 1})
+    assert calls["n"] == 3, "exactly 3 attempts before raising"
+
+
+def test_position_tracker_save_happy_path(tmp_path):
+    target = tmp_path / "nested" / "positions.json"
+    PositionTracker._save(str(target), {"BTCUSDT": {"entry": 1}})
+    import json
+    assert json.loads(target.read_text(encoding="utf-8")) == {
+        "BTCUSDT": {"entry": 1}}
+
+
+# ─── 20. Supertrend stays in parity with the backtest engine ─────────────
+
+
+def test_supertrend_matches_backtest_engine():
+    """The band clamp must use close[i-1] (the standard formula) in BOTH the
+    scanner and the backtest — they shared an off-by-one (close[i-2]) that
+    was fixed in lockstep; this locks the parity in."""
+    import numpy as np
+    sys.path.insert(0, str(ROOT / "backtest"))
+    import indicators as bt_ind
+
+    rng = np.random.default_rng(7)
+    n = 400
+    closes = 100 + np.cumsum(rng.normal(0, 1.0, n))
+    df = pd.DataFrame({
+        "open": closes + rng.normal(0, 0.2, n),
+        "high": closes + np.abs(rng.normal(0, 0.8, n)),
+        "low": closes - np.abs(rng.normal(0, 0.8, n)),
+        "close": closes,
+        "volume": np.full(n, 1.0),
+    })
+    for period, mult in ((10, 3.5), (14, 2.0)):
+        out = CryptoScanner.compute_supertrend(df.copy(), period, mult)
+        st_bt, dir_bt = bt_ind.supertrend(df, period, mult)
+        assert np.allclose(out["supertrend"].to_numpy(dtype=float),
+                           st_bt.to_numpy(dtype=float), equal_nan=True), \
+            f"supertrend values diverge (period={period})"
+        assert np.allclose(out["supertrend_dir"].to_numpy(dtype=float),
+                           dir_bt.to_numpy(dtype=float), equal_nan=True), \
+            f"supertrend direction diverges (period={period})"
+
+
+# ─── 21. Held symbols: fetched for exits, excluded from entries ──────────
+
+
+def test_check_entries_skips_held_symbols(config):
+    """Open positions are fetched (their exits must keep working) but must
+    never re-trigger their own entry signal."""
+    scanner = CryptoScanner(config)
+    md = _entry_md("AAAUSDT", pd.Timestamp("2026-08-31 16:00"), 0.55)
+    signals = scanner.check_entries(md, [], [], skip_symbols={"AAAUSDT"})
+    assert signals == []
+    signals = scanner.check_entries(md, [], [], skip_symbols=set())
+    assert len(signals) == 1

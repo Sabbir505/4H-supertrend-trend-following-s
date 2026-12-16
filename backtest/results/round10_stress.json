@@ -1,0 +1,252 @@
+{
+  "note": "corrected entry-time portfolio accounting, next-open close fills, default 0.5%/0.25% risk",
+  "base": {
+    "full": {
+      "ret": 2283.7,
+      "dd": 11.8,
+      "sharpe": 2.79,
+      "win": 58.7,
+      "pf": 3.19,
+      "avg_r": 0.6587
+    },
+    "train": {
+      "ret": 459.8,
+      "dd": 11.8,
+      "sharpe": 2.71,
+      "win": 63.3,
+      "pf": 4.43,
+      "avg_r": 0.9584
+    },
+    "holdout": {
+      "ret": 325.8,
+      "dd": 10.5,
+      "sharpe": 3.06,
+      "win": 56.0,
+      "pf": 2.56,
+      "avg_r": 0.4895
+    },
+    "recent": {
+      "ret": 109.9,
+      "dd": 8.7,
+      "sharpe": 4.13,
+      "win": 57.7,
+      "pf": 3.55,
+      "avg_r": 0.7266
+    },
+    "post": {
+      "ret": 19.5,
+      "dd": 1.1,
+      "sharpe": 8.36,
+      "win": 73.9,
+      "pf": 6.25,
+      "avg_r": 0.8169
+    }
+  },
+  "drop_top1": {
+    "ret": 1736.2,
+    "dd": 11.8,
+    "sharpe": 3.33,
+    "win": 58.6,
+    "pf": 2.99
+  },
+  "drop_top3": {
+    "ret": 1281.8,
+    "dd": 11.8,
+    "sharpe": 3.37,
+    "win": 58.6,
+    "pf": 2.82
+  },
+  "drop_top5": {
+    "ret": 1072.4,
+    "dd": 11.8,
+    "sharpe": 3.29,
+    "win": 58.5,
+    "pf": 2.72
+  },
+  "drop_top10": {
+    "ret": 807.9,
+    "dd": 11.8,
+    "sharpe": 3.11,
+    "win": 58.4,
+    "pf": 2.55
+  },
+  "drop_top20": {
+    "ret": 548.1,
+    "dd": 11.8,
+    "sharpe": 2.96,
+    "win": 58.1,
+    "pf": 2.35
+  },
+  "cost_x2": {
+    "ret": 2082.4,
+    "dd": 12.2,
+    "sharpe": 2.72,
+    "win": 58.1,
+    "pf": 3.07
+  },
+  "cost_x3": {
+    "ret": 1897.7,
+    "dd": 12.6,
+    "sharpe": 2.65,
+    "win": 57.7,
+    "pf": 2.95
+  },
+  "funding_0.01pct": {
+    "ret": 2035.6,
+    "dd": 12.1,
+    "sharpe": 2.71,
+    "win": 58.0,
+    "pf": 3.06
+  },
+  "funding_0.03pct": {
+    "ret": 1612.6,
+    "dd": 12.7,
+    "sharpe": 2.55,
+    "win": 56.1,
+    "pf": 2.82
+  },
+  "fixed_notional_normalized": {
+    "ret": 2149.9,
+    "dd": 14.4,
+    "sharpe": 3.02,
+    "win": 58.7,
+    "pf": 3.19
+  },
+  "risk_frontier": {
+    "0.50%": {
+      "full": {
+        "ret": 2283.7,
+        "dd": 11.8,
+        "sharpe": 2.79
+      },
+      "train": {
+        "ret": 459.8,
+        "dd": 11.8,
+        "sharpe": 2.71
+      },
+      "holdout": {
+        "ret": 325.8,
+        "dd": 10.5,
+        "sharpe": 3.06
+      },
+      "recent": {
+        "ret": 109.9,
+        "dd": 8.7,
+        "sharpe": 4.13
+      },
+      "post": {
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36
+      }
+    },
+    "0.75%": {
+      "full": {
+        "ret": 8410.6,
+        "dd": 17.3,
+        "sharpe": 2.79
+      },
+      "train": {
+        "ret": 987.1,
+        "dd": 17.3,
+        "sharpe": 2.73
+      },
+      "holdout": {
+        "ret": 682.8,
+        "dd": 15.4,
+        "sharpe": 3.0
+      },
+      "recent": {
+        "ret": 183.6,
+        "dd": 13.2,
+        "sharpe": 4.02
+      },
+      "post": {
+        "ret": 29.9,
+        "dd": 1.7,
+        "sharpe": 8.32
+      }
+    },
+    "1.00%": {
+      "full": {
+        "ret": 26266.0,
+        "dd": 22.7,
+        "sharpe": 2.79
+      },
+      "train": {
+        "ret": 1843.0,
+        "dd": 22.7,
+        "sharpe": 2.75
+      },
+      "holdout": {
+        "ret": 1256.8,
+        "dd": 20.2,
+        "sharpe": 2.94
+      },
+      "recent": {
+        "ret": 270.7,
+        "dd": 17.6,
+        "sharpe": 3.92
+      },
+      "post": {
+        "ret": 40.5,
+        "dd": 2.3,
+        "sharpe": 8.28
+      }
+    },
+    "1.25%": {
+      "full": {
+        "ret": 72733.7,
+        "dd": 28.0,
+        "sharpe": 2.79
+      },
+      "train": {
+        "ret": 3156.0,
+        "dd": 28.0,
+        "sharpe": 2.77
+      },
+      "holdout": {
+        "ret": 2136.5,
+        "dd": 24.8,
+        "sharpe": 2.89
+      },
+      "recent": {
+        "ret": 371.6,
+        "dd": 22.0,
+        "sharpe": 3.82
+      },
+      "post": {
+        "ret": 51.6,
+        "dd": 2.9,
+        "sharpe": 8.24
+      }
+    },
+    "1.50%": {
+      "full": {
+        "ret": 182700.0,
+        "dd": 33.1,
+        "sharpe": 2.79
+      },
+      "train": {
+        "ret": 5079.3,
+        "dd": 33.1,
+        "sharpe": 2.78
+      },
+      "holdout": {
+        "ret": 3428.6,
+        "dd": 29.2,
+        "sharpe": 2.84
+      },
+      "recent": {
+        "ret": 486.6,
+        "dd": 26.4,
+        "sharpe": 3.73
+      },
+      "post": {
+        "ret": 63.0,
+        "dd": 3.4,
+        "sharpe": 8.2
+      }
+    }
+  }
+}

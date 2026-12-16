@@ -51,3 +51,8 @@ frontend/.env.production
 /frontend/AGENTS.md
 /frontend/CLAUDE.md
 /frontend/prd.md
+
+# Local runtime/account snapshots and derived research caches
+/monitored.json
+/backtest/results/r9_cands_enriched.parquet
+/backtest/results/live_account_equity_snapshot.json

@@ -1,0 +1,764 @@
+{
+  "windows": {
+    "full": {
+      "variant": "round10",
+      "window": "full",
+      "trades": 1374,
+      "ret": 2283.7,
+      "dd": 11.8,
+      "sharpe": 2.79,
+      "avg_r": 0.6587,
+      "pf": 3.19,
+      "win": 58.7
+    },
+    "train": {
+      "variant": "round10",
+      "window": "train",
+      "trades": 496,
+      "ret": 459.8,
+      "dd": 11.8,
+      "sharpe": 2.71,
+      "avg_r": 0.9584,
+      "pf": 4.43,
+      "win": 63.3
+    },
+    "holdout": {
+      "variant": "round10",
+      "window": "holdout",
+      "trades": 878,
+      "ret": 325.8,
+      "dd": 10.5,
+      "sharpe": 3.06,
+      "avg_r": 0.4895,
+      "pf": 2.56,
+      "win": 56.0
+    },
+    "recent": {
+      "variant": "round10",
+      "window": "recent",
+      "trades": 293,
+      "ret": 109.9,
+      "dd": 8.7,
+      "sharpe": 4.13,
+      "avg_r": 0.7266,
+      "pf": 3.55,
+      "win": 57.7
+    },
+    "post": {
+      "variant": "round10",
+      "window": "post",
+      "trades": 92,
+      "ret": 19.5,
+      "dd": 1.1,
+      "sharpe": 8.36,
+      "avg_r": 0.8169,
+      "pf": 6.25,
+      "win": 73.9
+    }
+  },
+  "yearly": {
+    "2023": {
+      "trades": 56.0,
+      "ret": 65.4,
+      "dd": 1.8,
+      "sharpe": 5.82,
+      "avg_r": 2.1335,
+      "pf": 10.48,
+      "win": 71.4
+    },
+    "2024": {
+      "trades": 341.0,
+      "ret": 214.7,
+      "dd": 11.8,
+      "sharpe": 2.39,
+      "avg_r": 0.9576,
+      "pf": 4.23,
+      "win": 62.8
+    },
+    "2025": {
+      "trades": 390.0,
+      "ret": 40.3,
+      "dd": 10.5,
+      "sharpe": 1.86,
+      "avg_r": 0.256,
+      "pf": 1.78,
+      "win": 53.6
+    },
+    "2026": {
+      "trades": 587.0,
+      "ret": 226.2,
+      "dd": 8.7,
+      "sharpe": 3.82,
+      "avg_r": 0.612,
+      "pf": 3.1,
+      "win": 58.4
+    }
+  },
+  "drop_symbol": {
+    "drop_XLMUSDT": {
+      "trades": 1361.0,
+      "ret": 1712.7,
+      "dd": 11.8,
+      "sharpe": 3.33,
+      "avg_r": 0.6021,
+      "pf": 3.0,
+      "win": 58.6
+    },
+    "drop_QNTUSDT": {
+      "trades": 1357.0,
+      "ret": 1861.9,
+      "dd": 11.8,
+      "sharpe": 2.75,
+      "avg_r": 0.6342,
+      "pf": 3.1,
+      "win": 58.8
+    },
+    "drop_XRPUSDT": {
+      "trades": 1361.0,
+      "ret": 2047.9,
+      "dd": 11.8,
+      "sharpe": 3.01,
+      "avg_r": 0.6397,
+      "pf": 3.12,
+      "win": 58.7
+    },
+    "drop_RAYUSDT": {
+      "trades": 1366.0,
+      "ret": 2107.8,
+      "dd": 11.8,
+      "sharpe": 2.74,
+      "avg_r": 0.6437,
+      "pf": 3.13,
+      "win": 58.5
+    },
+    "drop_VETUSDT": {
+      "trades": 1361.0,
+      "ret": 2080.2,
+      "dd": 11.7,
+      "sharpe": 2.75,
+      "avg_r": 0.6472,
+      "pf": 3.14,
+      "win": 58.6
+    },
+    "drop_top5_symbols": {
+      "trades": 1310.0,
+      "ret": 1007.4,
+      "dd": 11.7,
+      "sharpe": 3.29,
+      "avg_r": 0.527,
+      "pf": 2.73,
+      "win": 58.5
+    }
+  },
+  "bootstrap": {
+    "months": 39,
+    "block": 6,
+    "draws": 2000,
+    "positive_prob": 1.0,
+    "ret_p05": 1001.5196399368467,
+    "ret_p50": 3619.235742241736,
+    "ret_p95": 12778.09521759718,
+    "sharpe_p05": 1.5316171186833578,
+    "sharpe_p50": 2.0780952424203454,
+    "dd_p50": 4.723478599921371,
+    "dd_p95": 6.59049891486605
+  },
+  "rolling": {
+    "windows": 27,
+    "positive_pct": 100.0,
+    "ret_min": 40.3,
+    "ret_median": 126.0,
+    "sharpe_min": 1.63,
+    "dd_max": 12.0,
+    "detail": [
+      {
+        "start": "2023-10",
+        "ret": 231.7,
+        "dd": 5.2,
+        "sharpe": 4.56,
+        "trades": 309
+      },
+      {
+        "start": "2023-11",
+        "ret": 101.4,
+        "dd": 11.8,
+        "sharpe": 3.19,
+        "trades": 332
+      },
+      {
+        "start": "2023-12",
+        "ret": 262.4,
+        "dd": 11.8,
+        "sharpe": 2.64,
+        "trades": 353
+      },
+      {
+        "start": "2024-01",
+        "ret": 214.7,
+        "dd": 11.8,
+        "sharpe": 2.39,
+        "trades": 341
+      },
+      {
+        "start": "2024-02",
+        "ret": 223.3,
+        "dd": 11.8,
+        "sharpe": 2.45,
+        "trades": 339
+      },
+      {
+        "start": "2024-03",
+        "ret": 115.4,
+        "dd": 11.8,
+        "sharpe": 1.75,
+        "trades": 329
+      },
+      {
+        "start": "2024-04",
+        "ret": 125.9,
+        "dd": 11.8,
+        "sharpe": 1.82,
+        "trades": 344
+      },
+      {
+        "start": "2024-05",
+        "ret": 128.6,
+        "dd": 11.8,
+        "sharpe": 1.83,
+        "trades": 310
+      },
+      {
+        "start": "2024-06",
+        "ret": 161.4,
+        "dd": 11.8,
+        "sharpe": 2.09,
+        "trades": 340
+      },
+      {
+        "start": "2024-07",
+        "ret": 169.3,
+        "dd": 11.8,
+        "sharpe": 2.13,
+        "trades": 369
+      },
+      {
+        "start": "2024-08",
+        "ret": 163.1,
+        "dd": 11.8,
+        "sharpe": 2.01,
+        "trades": 369
+      },
+      {
+        "start": "2024-09",
+        "ret": 145.8,
+        "dd": 11.8,
+        "sharpe": 1.94,
+        "trades": 391
+      },
+      {
+        "start": "2024-10",
+        "ret": 114.3,
+        "dd": 12.0,
+        "sharpe": 1.7,
+        "trades": 371
+      },
+      {
+        "start": "2024-11",
+        "ret": 140.1,
+        "dd": 10.5,
+        "sharpe": 1.88,
+        "trades": 350
+      },
+      {
+        "start": "2024-12",
+        "ret": 43.7,
+        "dd": 10.5,
+        "sharpe": 2.04,
+        "trades": 367
+      },
+      {
+        "start": "2025-01",
+        "ret": 40.3,
+        "dd": 10.5,
+        "sharpe": 1.86,
+        "trades": 390
+      },
+      {
+        "start": "2025-02",
+        "ret": 59.5,
+        "dd": 10.5,
+        "sharpe": 2.33,
+        "trades": 418
+      },
+      {
+        "start": "2025-03",
+        "ret": 54.9,
+        "dd": 10.5,
+        "sharpe": 2.14,
+        "trades": 446
+      },
+      {
+        "start": "2025-04",
+        "ret": 45.8,
+        "dd": 10.5,
+        "sharpe": 1.88,
+        "trades": 452
+      },
+      {
+        "start": "2025-05",
+        "ret": 43.4,
+        "dd": 10.5,
+        "sharpe": 1.63,
+        "trades": 453
+      },
+      {
+        "start": "2025-06",
+        "ret": 65.6,
+        "dd": 7.3,
+        "sharpe": 2.46,
+        "trades": 480
+      },
+      {
+        "start": "2025-07",
+        "ret": 74.5,
+        "dd": 7.3,
+        "sharpe": 2.79,
+        "trades": 488
+      },
+      {
+        "start": "2025-08",
+        "ret": 56.0,
+        "dd": 7.3,
+        "sharpe": 2.42,
+        "trades": 485
+      },
+      {
+        "start": "2025-09",
+        "ret": 126.0,
+        "dd": 7.3,
+        "sharpe": 3.38,
+        "trades": 488
+      },
+      {
+        "start": "2025-10",
+        "ret": 170.6,
+        "dd": 8.1,
+        "sharpe": 3.14,
+        "trades": 531
+      },
+      {
+        "start": "2025-11",
+        "ret": 182.1,
+        "dd": 8.7,
+        "sharpe": 3.23,
+        "trades": 587
+      },
+      {
+        "start": "2025-12",
+        "ret": 195.5,
+        "dd": 8.7,
+        "sharpe": 3.42,
+        "trades": 590
+      }
+    ]
+  },
+  "parameter_neighborhood": [
+    {
+      "name": "short_atr_2.1",
+      "full": {
+        "ret": 2153.9,
+        "dd": 12.0,
+        "sharpe": 2.75,
+        "win": 58.0,
+        "pf": 3.05
+      },
+      "holdout": {
+        "ret": 307.4,
+        "dd": 10.7,
+        "sharpe": 3.01
+      },
+      "post": {
+        "ret": 19.3,
+        "dd": 1.5,
+        "sharpe": 7.54
+      }
+    },
+    {
+      "name": "short_atr_2.2",
+      "full": {
+        "ret": 2283.7,
+        "dd": 11.8,
+        "sharpe": 2.79,
+        "win": 58.7,
+        "pf": 3.19
+      },
+      "holdout": {
+        "ret": 325.8,
+        "dd": 10.5,
+        "sharpe": 3.06
+      },
+      "post": {
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36
+      }
+    },
+    {
+      "name": "short_atr_2.3",
+      "full": {
+        "ret": 2218.5,
+        "dd": 11.8,
+        "sharpe": 2.77,
+        "win": 58.7,
+        "pf": 3.2
+      },
+      "holdout": {
+        "ret": 324.6,
+        "dd": 10.6,
+        "sharpe": 3.05
+      },
+      "post": {
+        "ret": 18.4,
+        "dd": 1.0,
+        "sharpe": 8.19
+      }
+    },
+    {
+      "name": "long_range_0.7",
+      "full": {
+        "ret": 2164.3,
+        "dd": 12.2,
+        "sharpe": 2.75,
+        "win": 58.3,
+        "pf": 3.12
+      },
+      "holdout": {
+        "ret": 313.3,
+        "dd": 11.9,
+        "sharpe": 3.0
+      },
+      "post": {
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36
+      }
+    },
+    {
+      "name": "long_range_0.8",
+      "full": {
+        "ret": 2283.7,
+        "dd": 11.8,
+        "sharpe": 2.79,
+        "win": 58.7,
+        "pf": 3.19
+      },
+      "holdout": {
+        "ret": 325.8,
+        "dd": 10.5,
+        "sharpe": 3.06
+      },
+      "post": {
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36
+      }
+    },
+    {
+      "name": "long_range_0.9",
+      "full": {
+        "ret": 2247.3,
+        "dd": 11.1,
+        "sharpe": 2.77,
+        "win": 58.9,
+        "pf": 3.19
+      },
+      "holdout": {
+        "ret": 316.1,
+        "dd": 10.1,
+        "sharpe": 3.0
+      },
+      "post": {
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36
+      }
+    },
+    {
+      "name": "short_ret20_-0.14",
+      "full": {
+        "ret": 2227.5,
+        "dd": 11.9,
+        "sharpe": 2.77,
+        "win": 57.9,
+        "pf": 3.07
+      },
+      "holdout": {
+        "ret": 314.5,
+        "dd": 10.6,
+        "sharpe": 3.0
+      },
+      "post": {
+        "ret": 19.2,
+        "dd": 1.1,
+        "sharpe": 8.21
+      }
+    },
+    {
+      "name": "short_ret20_-0.12",
+      "full": {
+        "ret": 2283.7,
+        "dd": 11.8,
+        "sharpe": 2.79,
+        "win": 58.7,
+        "pf": 3.19
+      },
+      "holdout": {
+        "ret": 325.8,
+        "dd": 10.5,
+        "sharpe": 3.06
+      },
+      "post": {
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36
+      }
+    },
+    {
+      "name": "short_ret20_-0.10",
+      "full": {
+        "ret": 2146.2,
+        "dd": 11.0,
+        "sharpe": 2.75,
+        "win": 59.1,
+        "pf": 3.24
+      },
+      "holdout": {
+        "ret": 312.5,
+        "dd": 10.1,
+        "sharpe": 3.01
+      },
+      "post": {
+        "ret": 18.6,
+        "dd": 1.5,
+        "sharpe": 8.77
+      }
+    },
+    {
+      "name": "disaster_cap_0.095",
+      "full": {
+        "ret": 2235.8,
+        "dd": 11.6,
+        "sharpe": 2.78,
+        "win": 58.1,
+        "pf": 3.15
+      },
+      "holdout": {
+        "ret": 318.3,
+        "dd": 10.3,
+        "sharpe": 3.03
+      },
+      "post": {
+        "ret": 19.3,
+        "dd": 1.4,
+        "sharpe": 8.2
+      }
+    },
+    {
+      "name": "disaster_cap_0.100",
+      "full": {
+        "ret": 2283.7,
+        "dd": 11.8,
+        "sharpe": 2.79,
+        "win": 58.7,
+        "pf": 3.19
+      },
+      "holdout": {
+        "ret": 325.8,
+        "dd": 10.5,
+        "sharpe": 3.06
+      },
+      "post": {
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36
+      }
+    },
+    {
+      "name": "disaster_cap_0.105",
+      "full": {
+        "ret": 2271.1,
+        "dd": 11.9,
+        "sharpe": 2.79,
+        "win": 58.9,
+        "pf": 3.18
+      },
+      "holdout": {
+        "ret": 326.5,
+        "dd": 10.6,
+        "sharpe": 3.07
+      },
+      "post": {
+        "ret": 19.4,
+        "dd": 1.2,
+        "sharpe": 8.3
+      }
+    }
+  ],
+  "side_split": {
+    "shorts_only": {
+      "full": {
+        "trades": 1071.0,
+        "ret": 160.9,
+        "dd": 17.0,
+        "sharpe": 2.1,
+        "win": 58.5,
+        "pf": 2.14
+      },
+      "train": {
+        "trades": 326.0,
+        "ret": 49.6,
+        "dd": 4.7,
+        "sharpe": 2.32,
+        "win": 66.6,
+        "pf": 2.79
+      },
+      "holdout": {
+        "trades": 745.0,
+        "ret": 74.4,
+        "dd": 17.0,
+        "sharpe": 2.01,
+        "win": 54.9,
+        "pf": 1.93
+      },
+      "recent": {
+        "trades": 250.0,
+        "ret": 10.5,
+        "dd": 17.0,
+        "sharpe": 1.38,
+        "win": 52.8,
+        "pf": 1.78
+      },
+      "post": {
+        "trades": 92.0,
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36,
+        "win": 73.9,
+        "pf": 6.25
+      }
+    },
+    "longs_only": {
+      "full": {
+        "trades": 315.0,
+        "ret": 809.7,
+        "dd": 13.3,
+        "sharpe": 2.19,
+        "win": 59.0,
+        "pf": 6.14
+      },
+      "train": {
+        "trades": 174.0,
+        "ret": 271.7,
+        "dd": 13.3,
+        "sharpe": 2.34,
+        "win": 56.3,
+        "pf": 6.22
+      },
+      "holdout": {
+        "trades": 141.0,
+        "ret": 144.8,
+        "dd": 12.6,
+        "sharpe": 2.51,
+        "win": 62.4,
+        "pf": 6.02
+      },
+      "recent": {
+        "trades": 49.0,
+        "ret": 90.8,
+        "dd": 1.7,
+        "sharpe": 6.99,
+        "win": 79.6,
+        "pf": 23.32
+      },
+      "post": {
+        "trades": 0.0,
+        "ret": 0.0,
+        "dd": 0.0,
+        "sharpe": 0.0,
+        "win": 0.0,
+        "pf": 0.0
+      }
+    }
+  },
+  "liquidity_subset": {
+    "top50": {
+      "full": {
+        "trades": 1372.0,
+        "ret": 1644.6,
+        "dd": 11.8,
+        "sharpe": 3.29,
+        "win": 58.5
+      },
+      "holdout": {
+        "trades": 878.0,
+        "ret": 322.2,
+        "dd": 10.5,
+        "sharpe": 3.05,
+        "win": 56.0
+      },
+      "post": {
+        "trades": 92.0,
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36,
+        "win": 73.9
+      }
+    },
+    "top75": {
+      "full": {
+        "trades": 1374.0,
+        "ret": 2267.5,
+        "dd": 11.8,
+        "sharpe": 2.77,
+        "win": 58.7
+      },
+      "holdout": {
+        "trades": 878.0,
+        "ret": 325.8,
+        "dd": 10.5,
+        "sharpe": 3.06,
+        "win": 56.0
+      },
+      "post": {
+        "trades": 92.0,
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36,
+        "win": 73.9
+      }
+    },
+    "top100": {
+      "full": {
+        "trades": 1374.0,
+        "ret": 2283.7,
+        "dd": 11.8,
+        "sharpe": 2.79,
+        "win": 58.7
+      },
+      "holdout": {
+        "trades": 878.0,
+        "ret": 325.8,
+        "dd": 10.5,
+        "sharpe": 3.06,
+        "win": 56.0
+      },
+      "post": {
+        "trades": 92.0,
+        "ret": 19.5,
+        "dd": 1.1,
+        "sharpe": 8.36,
+        "win": 73.9
+      }
+    }
+  }
+}

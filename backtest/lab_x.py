@@ -123,17 +123,21 @@ def btc_st_series() -> pd.DataFrame:
 # ── entry plans (st_trail + deployed entry filters) ─────────────────────────
 
 def build_plans(df: pd.DataFrame, btc_dir: np.ndarray,
-                breadth_known: np.ndarray, deployed_filters: bool = True):
+                breadth_known: np.ndarray, deployed_filters: bool = True,
+                atr_period: int = 14):
     """Entry set: ST flip; longs close>EMA200; shorts BTC-ST bearish; ATR%
     band; Sunday flip-candle skip. With deployed_filters=True (production
     parity) also applies the breadth gate and quality tiers A/B. Returns
-    (plans, supertrend_dir); plans carry the entry breadth for risk weighting."""
+    (plans, supertrend_dir); plans carry the entry breadth for risk weighting.
+    atr_period sets the ATR behind the vol band and the initial-stop distance
+    — 14 is the backtest convention; 10 is what the live scanner's signal
+    ATR uses (Supertrend period)."""
     st, dirv = ind.supertrend(df, 10, 3.5)
     prev = dirv.shift(1)
     flip_long = (prev == -1) & (dirv == 1)
     flip_short = (prev == 1) & (dirv == -1)
 
-    a = ind.atr(df, 14)
+    a = ind.atr(df, atr_period)
     atr_pct = a / df["close"] * 100
     ema200 = ind.ema(df["close"], 200)
 
@@ -376,31 +380,82 @@ def simulate(df: pd.DataFrame, plans: list, dirv: np.ndarray,
 # ── portfolio math (lab_eval parity) ────────────────────────────────────────
 
 def portfolio(trades: pd.DataFrame, weights: np.ndarray, risk: float) -> dict:
+    """Portfolio accounting with risk sized at each trade's ENTRY, not exit.
+
+    The old loop applied risk * net_r to the equity at exit_time, which
+    retroactively reinvested gains from overlapping trades into positions
+    already open. That massively overstated compounded returns when many
+    trades overlapped (up to 25 slots, mean ~11 concurrent). Here each trade's
+    dollar risk is fixed from equity at its entry time, exits realize P&L, and
+    same-timestamp exits happen before new entries (matching the live cap
+    timeline). Falls back to exit-order compounding only for legacy frames
+    without entry_time/exit_time columns.
+    """
     if trades.empty:
         return {"trades": 0, "ret": 0.0, "dd": 0.0, "sharpe": 0.0,
                 "avg_r": 0.0, "pf": 0.0, "win": 0.0}
-    order = np.argsort(pd.DatetimeIndex(trades["exit_time"]).to_numpy(),
-                       kind="stable")
-    t = trades.iloc[order].reset_index(drop=True)
-    w = np.asarray(weights)[order]
-    eq = [1.0]
-    for r, rf in zip(t["net_r"], w):
-        eq.append(eq[-1] * (1.0 + risk * rf * r))
-    eq = np.array(eq)
-    peak = np.maximum.accumulate(eq)
-    dd = float((1.0 - eq / peak).max())
-    s = pd.Series(eq[1:], index=pd.DatetimeIndex(t["exit_time"]))
-    daily = s.resample("1D").last().ffill()
-    dr = daily.pct_change().dropna()
-    sharpe = float(dr.mean() / dr.std() * np.sqrt(365)) if dr.std() > 0 else 0.0
+    t = trades.reset_index(drop=True)
+    w = np.asarray(weights, dtype=float)
+    if "entry_time" in t.columns and "exit_time" in t.columns:
+        et = pd.DatetimeIndex(t["entry_time"])
+        xt = pd.DatetimeIndex(t["exit_time"])
+        events = []
+        for i in range(len(t)):
+            e_i = et[i]
+            x_i = xt[i]
+            events.append((e_i, 1, i, 0))          # entry
+            if x_i > e_i:
+                events.append((x_i, 0, i, 1))      # exit of earlier trade first
+            else:
+                events.append((x_i, 2, i, 1))      # same-bar round trip
+        events.sort(key=lambda x: (x[0], x[1], x[2]))
+        eq = 1.0
+        peak = 1.0
+        dd = 0.0
+        risk_amt = {}
+        curve_t = []
+        curve_v = []
+        for ts, _, i, is_exit in events:
+            if not is_exit:
+                risk_amt[i] = eq * risk * float(w[i])
+            else:
+                rp = risk_amt.pop(i, 0.0)
+                eq += rp * float(t["net_r"].iloc[i])
+                curve_t.append(ts)
+                curve_v.append(eq)
+                if eq > peak:
+                    peak = eq
+                cur_dd = 1.0 - eq / peak
+                if cur_dd > dd:
+                    dd = cur_dd
+        final_eq = eq
+        s = pd.Series(curve_v, index=pd.DatetimeIndex(curve_t))
+        daily = s.resample("1D").last().ffill()
+        dr = daily.pct_change().dropna()
+        sharpe = float(dr.mean() / dr.std() * np.sqrt(365)) if dr.std() > 0 else 0.0
+    else:
+        order = np.argsort(pd.DatetimeIndex(t["exit_time"]).to_numpy(),
+                           kind="stable")
+        tt = t.iloc[order].reset_index(drop=True)
+        ww = w[order]
+        eqs = [1.0]
+        for r, rf in zip(tt["net_r"], ww):
+            eqs.append(eqs[-1] * (1.0 + risk * rf * r))
+        eq = np.array(eqs)
+        peak = np.maximum.accumulate(eq)
+        dd = float((1.0 - eq / peak).max())
+        s = pd.Series(eq[1:], index=pd.DatetimeIndex(tt["exit_time"]))
+        daily = s.resample("1D").last().ffill()
+        dr = daily.pct_change().dropna()
+        sharpe = float(dr.mean() / dr.std() * np.sqrt(365)) if dr.std() > 0 else 0.0
+        final_eq = float(eq[-1])
     wins = t["net_r"] > 0
     gw, gl = t.loc[wins, "net_r"].sum(), -t.loc[~wins, "net_r"].sum()
-    return {"trades": int(len(t)), "ret": round((eq[-1] - 1) * 100, 1),
+    return {"trades": int(len(t)), "ret": round((final_eq - 1) * 100, 1),
             "dd": round(dd * 100, 1), "sharpe": round(sharpe, 2),
             "avg_r": round(float(t["net_r"].mean()), 4),
             "pf": round(float(gw / gl), 2) if gl > 0 else float("inf"),
             "win": round(float(wins.mean()) * 100, 1)}
-
 
 # ── driver ──────────────────────────────────────────────────────────────────
 

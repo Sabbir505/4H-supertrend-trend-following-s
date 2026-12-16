@@ -1,6 +1,7 @@
 "use client";
 
 import { ReactNode } from "react";
+import { AlertRunner } from "@/components/alert-runner";
 import { Sidebar } from "@/components/sidebar";
 import { useSidebarState } from "@/components/sidebar-state";
 import { cn } from "@/lib/utils";
@@ -18,6 +19,7 @@ export function DashboardLayout({ children }: { children: ReactNode }) {
         )}
       >
         {children}
+        <AlertRunner />
       </main>
     </div>
   );

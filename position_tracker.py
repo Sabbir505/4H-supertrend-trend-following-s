@@ -19,17 +19,24 @@ from the entry bar so downtime never skips an exit.
 
 import json
 import os
+import time
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pandas as pd
 
 logger = logging.getLogger(__name__)
 
 # Paths are env-overridable so the regression suite can sandbox them; the
-# production bot never sets these vars and uses the relative defaults.
-POSITIONS_FILE = os.getenv("POSITIONS_FILE", "data/positions.json")
-TRADES_FILE = os.getenv("TRADES_FILE", "data/trade_history.json")
+# production bot never sets these vars and uses the absolute defaults
+# (relative paths silently created a fresh empty book when the bot was
+# started from another working directory).
+_PROJECT_DIR = Path(__file__).parent
+POSITIONS_FILE = os.getenv(
+    "POSITIONS_FILE", str(_PROJECT_DIR / "data" / "positions.json"))
+TRADES_FILE = os.getenv(
+    "TRADES_FILE", str(_PROJECT_DIR / "data" / "trade_history.json"))
 
 # round-trip cost assumption from the backtest (fees + slippage)
 COST_RT = 0.0016
@@ -43,28 +50,48 @@ class PositionTracker:
 
     @staticmethod
     def _load(path, default):
-        if os.path.exists(path):
+        """Load state. A file that EXISTS but cannot be parsed/read is FATAL:
+        returning {} used to make the next _save overwrite the real book with
+        an empty one. Missing file = clean first run = default."""
+        if not os.path.exists(path):
+            return default
+        try:
+            with open(path, 'r', encoding='utf-8') as f:
+                return json.load(f)
+        except Exception as e:
+            backup = f"{path}.corrupted"
             try:
-                with open(path, 'r', encoding='utf-8') as f:
-                    return json.load(f)
-            except Exception as e:
-                logger.error(f"Failed to load {path}: {e}")
-                backup = f"{path}.corrupted"
-                try:
-                    import shutil
-                    shutil.copy2(path, backup)
-                    logger.warning(f"Backed up corrupted file to {backup}")
-                except Exception:
-                    pass
-        return default
+                import shutil
+                shutil.copy2(path, backup)
+                logger.warning(f"Backed up unreadable {path} to {backup}")
+            except Exception:
+                logger.exception(f"Could not back up unreadable {path}")
+            raise RuntimeError(
+                f"{path} exists but could not be loaded ({e}) — refusing to "
+                f"start on default state. Fix or remove the file "
+                f"(backup: {backup}).") from e
 
     @staticmethod
     def _save(path, data):
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        """Atomic save (tmp + replace) with 3 attempts — os.replace on
+        Windows throws PermissionError when antivirus/sync tools hold the
+        target, so a single shot periodically lost state. Raises after the
+        last attempt so the caller can resync memory with disk."""
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         tmp = path + '.tmp'
-        with open(tmp, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2)
-        os.replace(tmp, path)  # atomic
+        last_exc = None
+        for attempt in range(3):
+            try:
+                with open(tmp, 'w', encoding='utf-8') as f:
+                    json.dump(data, f, indent=2)
+                os.replace(tmp, path)  # atomic
+                return
+            except Exception as e:
+                last_exc = e
+                logger.error(f"Save attempt {attempt + 1}/3 failed for "
+                             f"{path}: {e}")
+                time.sleep(0.5 * attempt)
+        raise IOError(f"Failed to save {path} after 3 attempts: {last_exc}")
 
     # ─── entries ────────────────────────────────────────────────────────
 
@@ -90,18 +117,27 @@ class PositionTracker:
             'entry_signal_id': signal.get('id'),
             'interval': interval,
             'risk_level': signal.get('risk_level', 'full'),
+            # RS-vs-BTC tier at entry (round-7): the executor halves margin
+            # for strong-RS longs; persisted so restarts keep attribution.
+            'rs_ok': signal.get('rs_ok'),
             'breadth_at_entry': signal.get('breadth'),
             'initial_stop': signal.get('initial_stop'),
             'trail_stop': signal.get('initial_stop'),
             'strategy': signal.get('strategy', 'st_trail_v2'),
-            # snapshot the exact config used, so later tuning never
-            # contaminates attribution of historical trades
+            # Round-9: longs may run to the longer time stop while shorts
+            # keep the tighter TIME_STOP_BARS wall. Stored as the effective
+            # per-position value so older snapshots keep their own rule.
             'params': {
                 'st_atr_period': self.config.supertrend_atr_period,
                 'st_multiplier': self.config.supertrend_multiplier,
                 'trail_atr_mult': self.config.trail_atr_mult,
+                'trail_start_r': self.config.trail_start_r,
                 'initial_stop_atr_mult': self.config.initial_stop_atr_mult,
-                'time_stop_bars': self.config.time_stop_bars,
+                'time_stop_bars': (
+                    getattr(self.config, 'time_stop_long_bars',
+                            self.config.time_stop_bars)
+                    if signal['direction'] == 'BUY'
+                    else self.config.time_stop_bars),
                 'breadth_threshold': self.config.breadth_threshold,
                 'stop_trigger_mode': self.config.stop_trigger_mode,
                 'trail_atr_mode': self.config.trail_atr_mode,
@@ -119,10 +155,52 @@ class PositionTracker:
                 * min(self.config.disaster_stop_mult * signal['atr'],
                       self.config.disaster_stop_cap * signal['price']), 10)
         self.positions[symbol] = pos
-        self._save(POSITIONS_FILE, self.positions)
+        try:
+            self._save(POSITIONS_FILE, self.positions)
+        except Exception:
+            # Keep memory consistent with disk: a failed persist must not
+            # leave a ghost position that later scans manage but restarts lose.
+            self.positions.pop(symbol, None)
+            logger.exception("Failed to persist new position %s — rolled back",
+                             symbol)
+            raise
         logger.info("Position opened: %s %s @ %s (risk %s)",
                     symbol, signal['direction'], signal['price'], pos['risk_level'])
         return pos
+
+    def set_execution_status(self, symbol: str, opened: bool) -> None:
+        """Remember whether live/dry execution actually accepted this
+        virtual position. A virtual-only row must never send exchange closes
+        for the symbol later (it could hit a manual position or unrelated
+        orders). Saved immediately when possible; process_exits also persists
+        the in-memory marker on the next scan."""
+        pos = self.positions.get(symbol)
+        if pos is None:
+            return
+        pos['execution_opened'] = bool(opened)
+        try:
+            self._save(POSITIONS_FILE, self.positions)
+        except Exception:
+            logger.exception("Failed to persist execution_opened=%s for %s "
+                             "(will persist on next scan)",
+                             opened, symbol)
+
+    def set_execution_sizing(self, symbol: str, fields: dict) -> None:
+        """Persist the executor's chosen sizing on the virtual position
+        (mode/notional/margin/risk) so exits and the API ledger value P&L
+        with the same equal-risk notional the exchange order used."""
+        pos = self.positions.get(symbol)
+        if pos is None:
+            return
+        for key in ("execution_sizing_mode", "execution_notional_usdt",
+                    "execution_margin_usdt", "execution_risk_usdt"):
+            if key in fields:
+                pos[key] = fields[key]
+        try:
+            self._save(POSITIONS_FILE, self.positions)
+        except Exception:
+            logger.exception("Failed to persist execution sizing for %s",
+                             symbol)
 
     # ─── exits ──────────────────────────────────────────────────────────
 
@@ -143,6 +221,7 @@ class PositionTracker:
         orphan_alerts = []
         now_utc = pd.Timestamp.now(tz='UTC')
         orphaned = False
+        history_len = len(self.history)
         for symbol in list(self.positions.keys()):
             pos = self.positions[symbol]
             d = market_data['symbols'].get(symbol)
@@ -152,6 +231,14 @@ class PositionTracker:
                     orphaned = True
                 continue  # symbol no longer in universe; keep position
             pos['last_seen_universe'] = now_utc.isoformat()
+            try:
+                pos['last_price'] = float(d['df']['close'].iloc[-1])
+            except (KeyError, IndexError, TypeError, ValueError):
+                pass
+            if pos.get('orphan_alerted'):
+                # Back in the universe: arm the orphan alert for any later
+                # disappearance instead of staying permanently suppressed.
+                pos['orphan_alerted'] = False
 
             trade = self._evaluate_position(pos, d['df'])
             if trade is None:
@@ -165,10 +252,32 @@ class PositionTracker:
                         trade['exit_reason'], trade['net_r'])
 
         # positions.json is saved on every scan path: exits delete entries,
-        # orphan flags and last_seen stamps mutate in place.
-        self._save(POSITIONS_FILE, self.positions)
+        # orphan flags and last_seen stamps mutate in place. If the save
+        # fails outright, reload from disk so memory matches disk again —
+        # continuing on the mutated memory would mean the deleted positions
+        # never get exit-checked or closed on the exchange (their disk rows
+        # are still there; the next scan redoes the exits).
+        try:
+            self._save(POSITIONS_FILE, self.positions)
+        except Exception:
+            logger.exception(
+                "positions.json save failed — resyncing memory from disk; "
+                "%d detected exit(s) are deferred to the next scan",
+                len(exits))
+            self.positions = self._load(POSITIONS_FILE, {})
+            del self.history[history_len:]
+            raise
         if exits:
-            self._save(TRADES_FILE, self.history)
+            # Attribution only: a failure here must NOT abort the scan —
+            # positions.json is already saved, so raising would leave the
+            # exchange side of `exits` never closed.
+            try:
+                self._save(TRADES_FILE, self.history)
+            except Exception:
+                logger.critical(
+                    "trade_history.json save failed — %d closed trade(s) "
+                    "exist only in memory until the next successful save",
+                    len(self.history) - history_len)
         return exits, orphan_alerts
 
     @staticmethod
@@ -196,22 +305,48 @@ class PositionTracker:
         The replay starts from the initial stop and ratchets bar by bar so
         each bar is judged against the stop level that existed at that bar —
         never the current trail, which would inject future information.
+        The config snapshot stored in pos['params'] wins over the current
+        config so later tuning cannot rewrite an already-open position's
+        exits (legacy rows without params fall back to config).
         """
+        params = pos.get('params') or {}
+
+        def _p(name: str, fallback):
+            value = params.get(name)
+            return fallback if value is None else value
+
         direction = 1 if pos['direction'] == 'BUY' else -1
-        trail_mult = self.config.trail_atr_mult
-        init_mult = self.config.initial_stop_atr_mult
-        time_stop = self.config.time_stop_bars
-        close_trigger = self.config.stop_trigger_mode == 'close'
-        rolling_trail = self.config.trail_atr_mode == 'rolling'
-        atr_series = self._atr_series(df, self.config.trail_atr_period) \
+        trail_mult = float(_p('trail_atr_mult', self.config.trail_atr_mult))
+        # Legacy rows (params without trail_start_r) keep the old immediate
+        # ratchet (0.0); new positions snapshot the configured delay.
+        trail_start_r = float(_p('trail_start_r', 0.0))
+        init_mult = float(_p('initial_stop_atr_mult',
+                             self.config.initial_stop_atr_mult))
+        time_stop = int(_p('time_stop_bars', self.config.time_stop_bars))
+        close_trigger = str(_p('stop_trigger_mode',
+                               self.config.stop_trigger_mode)) == 'close'
+        rolling_trail = str(_p('trail_atr_mode',
+                               self.config.trail_atr_mode)) == 'rolling'
+        trail_atr_period = int(_p('trail_atr_period',
+                                  self.config.trail_atr_period))
+        disaster_mult = float(_p('disaster_stop_mult',
+                                 self.config.disaster_stop_mult))
+        disaster_cap = float(_p('disaster_stop_cap',
+                                self.config.disaster_stop_cap))
+        atr_series = self._atr_series(df, trail_atr_period) \
             if rolling_trail else None
 
         entry_bar_open = pd.Timestamp(pos['entry_bar_open'])
-        idx = df.index.get_indexer([entry_bar_open], method='bfill')[0]
+        exact_idx = df.index.get_indexer([entry_bar_open])[0]
+        entry_present = exact_idx >= 0
+        idx = exact_idx if entry_present else \
+            df.index.get_indexer([entry_bar_open], method='bfill')[0]
         if idx < 0 or idx >= len(df):
-            # entry bar not closed yet -> nothing to check this scan
+            # entry bar not closed yet (or no candle at/after it) -> nothing
+            # to check this scan
             return None
 
+        gap = not entry_present
         # Anchor the virtual fill to the entry bar's real open. The entry
         # signal only carries the flip candle's close; the engine enters
         # at the next bar's open, so the position must be re-priced the
@@ -220,8 +355,7 @@ class PositionTracker:
         # re-anchor a trade that already has ratcheted stops). Skipped when
         # the entry bar has fallen out of the fetch window: bar 0 would be
         # a much later candle, not the real fill.
-        gap = bool(len(df) and df.index[0] > entry_bar_open)
-        if not pos.get('entry_anchored') and not gap \
+        if not pos.get('entry_anchored') and entry_present \
                 and float(df['open'].iloc[idx]) > 0:
             anchored = float(df['open'].iloc[idx])
             pos['entry'] = anchored
@@ -235,14 +369,49 @@ class PositionTracker:
         init_dist = max(init_mult * atr_entry, 0.02 * entry)
         stop = entry - direction * init_dist
 
-        # Round-6: backfill the static disaster net on positions opened
-        # before the field existed (entry-anchored, constant for the life
-        # of the position — same shape as the backtest's disaster stop).
-        if self.config.disaster_stop_mult > 0 and not pos.get('disaster_stop'):
-            pos['disaster_stop'] = round(
-                entry - direction
-                * min(self.config.disaster_stop_mult * atr_entry,
-                      self.config.disaster_stop_cap * entry), 10)
+        # Disaster net distance is anchored to the actual entry. It was
+        # originally persisted from the signal close before the entry-bar
+        # open was known; re-derive it when anchoring (or when a legacy row
+        # lacks a valid level) so a gap between signal and fill never leaves
+        # the resting stop on the wrong side of the market.
+        def _disaster_level() -> float:
+            return entry - direction * min(disaster_mult * atr_entry,
+                                           disaster_cap * entry)
+
+        existing_disaster = pos.get('disaster_stop')
+        disaster = None
+        if close_trigger and disaster_mult > 0 and disaster_cap > 0:
+            # Idempotent re-derivation from the (possibly newly anchored)
+            # entry and ATR snapshot: heals rows opened before anchoring
+            # recomputed the net and guarantees a resting stop on the right
+            # side at the right distance.
+            expected_disaster = round(_disaster_level(), 10)
+            try:
+                stale = (existing_disaster is None
+                         or abs(float(existing_disaster) - expected_disaster)
+                         > max(1e-8, abs(expected_disaster) * 1e-9))
+            except (TypeError, ValueError):
+                stale = True
+            if stale:
+                pos['disaster_stop'] = expected_disaster
+            disaster = float(pos['disaster_stop'])
+        elif close_trigger:
+            pos.pop('disaster_stop', None)
+
+        # Number of bars between the real entry and the first replayable
+        # bar when the entry bar fell out of the fetch window. Time stops
+        # and bars_held are measured from the actual entry, not from the
+        # oldest candle still visible.
+        held_offset = 0
+        if gap and entry_present is False:
+            try:
+                step = (df.index[1] - df.index[0]) if len(df) > 1 else \
+                    pd.Timedelta(pos.get('interval', '4h'))
+                if step.total_seconds() > 0 and df.index[0] > entry_bar_open:
+                    held_offset = max(0, int(round(
+                        (df.index[0] - entry_bar_open) / step)))
+            except (TypeError, ValueError, ZeroDivisionError):
+                held_offset = 0
 
         # Where the causal replay starts. Normally the entry bar: replaying
         # from the initial stop reproduces the exact historical stop path.
@@ -256,8 +425,15 @@ class PositionTracker:
                 stop = max(stop, seed) if direction == 1 else min(stop, seed)
             asof = pos.get('trail_stop_asof')
             if asof:
-                a = df.index.get_indexer([pd.Timestamp(asof)], method='bfill')[0]
-                start = a + 1 if a >= 0 else len(df) - 1
+                asof_dt = pd.Timestamp(asof)
+                if len(df) and asof_dt > df.index[-1]:
+                    return None  # already judged through the newest candle
+                exact_asof = df.index.get_indexer([asof_dt])[0]
+                if exact_asof >= 0:
+                    start = exact_asof + 1
+                else:
+                    nxt = df.index.get_indexer([asof_dt], method='bfill')[0]
+                    start = nxt if nxt >= 0 else len(df)
             else:
                 # stop history unknown — judge only the newest candle
                 start = len(df) - 1
@@ -267,12 +443,34 @@ class PositionTracker:
         else:
             start = idx
 
+        # Round-8: optionally delay chandelier ratcheting until the close has
+        # moved at least trail_start_r x initial risk in favour. Before that
+        # the initial stop remains the only stop; once armed it ratchets from
+        # the same close (matching backtest/lab_z.simulate_symbol).
+        sl_dist_frac = init_dist / entry if entry else 0.0
+        trail_active = trail_start_r <= 0
+        if gap and pos.get('trail_active'):
+            trail_active = True
+
         exit_reason = None
         exit_px = None
         exit_j = None
 
         for j in range(start, len(df)):
             bar = df.iloc[j]
+            # 0) static disaster stop (close-trigger mode): a real resting
+            #    STOP_MARKET on the exchange. It fires intrabar, before the
+            #    close-triggered chandelier check, and gaps fill at the open
+            #    — exactly the lab_x close_disaster order. The virtual
+            #    tracker must mirror it or a disaster exit on the exchange
+            #    would leave a phantom position in the book.
+            if disaster is not None and (
+                    (direction == 1 and bar['low'] <= disaster) or
+                    (direction == -1 and bar['high'] >= disaster)):
+                fill = (min(bar['open'], disaster) if direction == 1
+                        else max(bar['open'], disaster))
+                exit_reason, exit_px, exit_j = 'stop', float(fill), j
+                break
             # 1) chandelier stop. Close mode (round-6 default): only a
             #    committed CLOSE beyond the level exits — a wick through it
             #    does not. The exit fills at that close (the scan sees the
@@ -301,26 +499,32 @@ class PositionTracker:
                     exit_reason, exit_px, exit_j = 'flip', bar['close'], j
                 break
             # 3) time stop
-            if (j - idx) >= time_stop:
+            if (j - idx + held_offset) >= time_stop:
                 exit_reason, exit_px, exit_j = 'time', bar['close'], j
                 break
-            # 4) ratchet the trail from this bar's close — rolling mode uses
-            #    the CURRENT ATR (the level breathes with volatility), frozen
-            #    mode the ATR captured at the entry signal (legacy)
-            if rolling_trail:
-                atr_j = atr_series.iloc[j]
-                atr_ref = float(atr_j) if pd.notna(atr_j) and atr_j > 0 \
-                    else atr_entry
-            else:
-                atr_ref = atr_entry
-            candidate = bar['close'] - direction * trail_mult * atr_ref
-            stop = max(stop, candidate) if direction == 1 else min(stop, candidate)
+            # 4) arm the trail once the close is trail_start_r x risk in
+            #    favour, then ratchet from this bar's close — rolling mode
+            #    uses the CURRENT ATR, frozen mode captures entry ATR.
+            if not trail_active:
+                favorable = direction * (float(bar['close']) / entry - 1.0)
+                if favorable >= trail_start_r * sl_dist_frac:
+                    trail_active = True
+            if trail_active:
+                if rolling_trail:
+                    atr_j = atr_series.iloc[j]
+                    atr_ref = float(atr_j) if pd.notna(atr_j) and atr_j > 0 \
+                        else atr_entry
+                else:
+                    atr_ref = atr_entry
+                candidate = bar['close'] - direction * trail_mult * atr_ref
+                stop = max(stop, candidate) if direction == 1 else min(stop, candidate)
 
         if exit_reason is None:
-            # still open: persist the ratcheted stop and the bar it was
-            # ratcheted through (the replay's causality anchor)
+            # still open: persist the ratcheted stop, the bar it was
+            # ratcheted through (causality anchor) and the trail-armed flag.
             pos['trail_stop'] = round(float(stop), 10)
             pos['trail_stop_asof'] = df.index[-1].isoformat()
+            pos['trail_active'] = bool(trail_active)
             return None
 
         # Bar-open timestamps, matching the engine's entry/exit_time
@@ -342,11 +546,17 @@ class PositionTracker:
             'exit_reason': exit_reason,
             'gross_r': round(float(gross / sl_dist), 4),
             'net_r': round(float(net_r), 4),
-            'bars_held': int(exit_j - idx),
+            'bars_held': int(exit_j - idx + held_offset),
             'entry_time': entry_dt.isoformat(),
             'exit_time': exit_dt.isoformat(),
             'entry_signal_id': pos.get('entry_signal_id'),
             'risk_level': pos.get('risk_level'),
+            'rs_ok': pos.get('rs_ok'),
+            'execution_opened': pos.get('execution_opened'),
+            'execution_sizing_mode': pos.get('execution_sizing_mode'),
+            'execution_notional_usdt': pos.get('execution_notional_usdt'),
+            'execution_margin_usdt': pos.get('execution_margin_usdt'),
+            'execution_risk_usdt': pos.get('execution_risk_usdt'),
             'strategy': pos.get('strategy'),
             'params': pos.get('params'),
         }

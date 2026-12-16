@@ -1,0 +1,6 @@
+variant,window,trades,ret,dd,sharpe,avg_r,pf,win
+round10_deployed,full,1374,2283.7,11.8,2.79,0.6587,3.19,58.7
+round10_deployed,train,496,459.8,11.8,2.71,0.9584,4.43,63.3
+round10_deployed,holdout,878,325.8,10.5,3.06,0.4895,2.56,56.0
+round10_deployed,recent,293,109.9,8.7,4.13,0.7266,3.55,57.7
+round10_deployed,post,92,19.5,1.1,8.36,0.8169,6.25,73.9

@@ -66,7 +66,6 @@ def rebuild_position(sig: dict, cfg: Config) -> dict:
         "entry_signal_id": sig.get("id"),
         "interval": interval,
         "risk_level": sig.get("risk_level", "full"),
-        "risk_pct": sig.get("risk_pct"),
         "breadth_at_entry": sig.get("breadth"),
         "initial_stop": sig.get("initial_stop"),
         "trail_stop": sig.get("initial_stop"),

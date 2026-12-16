@@ -51,25 +51,33 @@ def supertrend(df: pd.DataFrame, atr_period: int = 12, mult: float = 3.5):
     for i in range(1, n):
         if np.isnan(bu[i]) or np.isnan(fl[i - 1]):
             continue
-        if bu[i] <= fl[i - 1] or (not np.isnan(pc[i - 1]) and pc[i - 1] > fu[i - 1]):
+        # The clamp compares against close[i-1]: pc is already shifted, so
+        # that is pc[i]. (pc[i-1] read close[i-2] — fixed 2026-09-29 in
+        # lockstep with scanner.compute_supertrend to keep parity.)
+        if bu[i] <= fl[i - 1] or (not np.isnan(pc[i]) and pc[i] > fu[i - 1]):
             fu[i] = bu[i]
         else:
             fu[i] = bu[i] if bu[i] < fu[i - 1] else fu[i - 1]
-        if bl[i] >= fu[i - 1] or (not np.isnan(pc[i - 1]) and pc[i - 1] < fl[i - 1]):
+        if bl[i] >= fu[i - 1] or (not np.isnan(pc[i]) and pc[i] < fl[i - 1]):
             fl[i] = bl[i]
         else:
             fl[i] = bl[i] if bl[i] > fl[i - 1] else fl[i - 1]
 
     direction = np.full(n, np.nan)
     st = np.full(n, np.nan)
+
+    def _seed(i: int):
+        direction[i] = 1 if close[i] >= fu[i] else -1
+        # Bullish state sits on the lower band, bearish on the upper band —
+        # matching the transition state machine below.
+        st[i] = fl[i] if direction[i] == 1 else fu[i]
+
     if n > 0 and not np.isnan(fu[0]) and not np.isnan(fl[0]):
-        direction[0] = 1 if close[0] >= fu[0] else -1
-        st[0] = fu[0] if direction[0] == 1 else fl[0]
+        _seed(0)
     for i in range(1, n):
         if np.isnan(direction[i - 1]) or np.isnan(st[i - 1]):
-            if not np.isnan(fu[i]):
-                direction[i] = 1 if close[i] >= fu[i] else -1
-                st[i] = fu[i] if direction[i] == 1 else fl[i]
+            if not np.isnan(fu[i]) and not np.isnan(fl[i]):
+                _seed(i)
             continue
         if direction[i - 1] == 1 and close[i] < st[i - 1]:
             direction[i] = -1

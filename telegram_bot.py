@@ -83,6 +83,23 @@ class TelegramBot:
         quality_line = (f"Quality: <b>{quality}</b> — "
                         f"{alert.get('quality_reason', '')}\n" if quality else "")
 
+        # Round-7 RS-vs-BTC tier (longs only): strong-RS longs trade at
+        # reduced margin; make the effective sizing visible in the alert.
+        rs = alert.get('rs_ok')
+        rs_line = ""
+        rs_suffix = ""
+        if direction == 'BUY' and rs is not None \
+                and self.config.rs_filter_ema > 0:
+            if rs:
+                rs_line = (f"RS vs BTC: <code>strong</code> "
+                           f"(ratio &gt; EMA{self.config.rs_filter_ema})\n")
+                if self.config.rs_strong_long_risk < 1.0:
+                    rs_suffix = (f" · RS×{self.config.rs_strong_long_risk:g}"
+                                 " margin")
+            else:
+                rs_line = (f"RS vs BTC: <code>weak</code> "
+                           f"(ratio &lt; EMA{self.config.rs_filter_ema})\n")
+
         msg = (
             f"<b>{emoji} {label}</b>\n"
             f"━━━━━━━━━━━━━━━━━━━━━━\n"
@@ -91,7 +108,8 @@ class TelegramBot:
             f"Supertrend({self.config.supertrend_atr_period}, "
             f"{self.config.supertrend_multiplier}) {gate}\n"
             f"{quality_line}"
-            f"\n"
+            + rs_line
+            + "\n"
             f"<b>Trade Plan</b>\n"
             f"Entry: <code>{entry}</code>\n"
             f"Initial Stop: <code>{stop}</code> "
@@ -103,7 +121,8 @@ class TelegramBot:
             f"Market breadth: <code>{breadth_txt}</code>\n"
             f"Risk level: <code>{risk.upper()}</code>"
             + (" (breadth below "
-               f"{self.config.breadth_threshold})" if risk != 'full' else "") + "\n"
+               f"{self.config.breadth_threshold})" if risk != 'full' else "")
+            + rs_suffix + "\n"
             + vp_line
             + "\n"
             f"Detected: {display_time}\n"
@@ -157,6 +176,79 @@ class TelegramBot:
         )
         return self.send_message(msg, parse_mode='HTML')
 
+    def send_ema_cross_alert(self, alert: dict) -> bool:
+        """EMA fast/slow crossover alert (signal-only strategy).
+
+        A separate template on purpose: no position was opened and nothing
+        is trailed, so printing the ST exit terms would describe a trade
+        this strategy never takes.
+        """
+        symbol = alert['symbol']
+        direction = alert['direction']
+        is_buy = direction == 'BUY'
+        emoji = '\U0001f7e2' if is_buy else '\U0001f534'
+        label = 'EMA CROSS — LONG' if is_buy else 'EMA CROSS — SHORT'
+        fast = alert.get('ema_fast')
+        slow = alert.get('ema_slow')
+        gap = alert.get('ema_gap_pct')
+        stop = alert.get('initial_stop')
+        interval = (alert.get('interval') or '4h').upper()
+
+        def num(x):
+            return f"{x:g}" if isinstance(x, (int, float)) else str(x)
+
+        cross_txt = (f"EMA{self.config.ema_cross_fast} "
+                     f"{'above' if is_buy else 'below'} "
+                     f"EMA{self.config.ema_cross_slow}")
+        gap_txt = f"{gap:+.2f}%" if isinstance(gap, (int, float)) else 'n/a'
+        trend = alert.get('ema_trend')
+        if isinstance(trend, (int, float)):
+            trend_txt = (f"close {'>' if is_buy else '<'} "
+                         f"EMA{self.config.ema_cross_trend_ema} ({num(trend)})")
+        else:
+            trend_txt = 'off'
+        vol = alert.get('vol_ratio')
+        vol_txt = f"{vol:.2f}x 20-bar avg" if isinstance(vol, (int, float)) else 'n/a'
+        conf = alert.get('confirm_bars')
+        conf_txt = (f"{conf} bar{'s' if conf != 1 else ''} after the cross"
+                    if conf else 'same-bar cross')
+        atr_pct = alert.get('atr_pct')
+        atr_txt = f"{atr_pct:.2f}%" if isinstance(atr_pct, (int, float)) else 'n/a'
+
+        try:
+            from datetime import datetime
+            dt = datetime.fromisoformat(alert.get('detected_at', ''))
+            display_time = dt.strftime("%Y-%m-%d %H:%M UTC")
+        except Exception:
+            display_time = alert.get('detected_at', '')
+
+        msg = (
+            f"<b>{emoji} {label}</b>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━\n"
+            f"\n"
+            f"<b>{symbol}</b> | {interval} {cross_txt}\n"
+            f"EMA{self.config.ema_cross_fast}: <code>{num(fast)}</code> · "
+            f"EMA{self.config.ema_cross_slow}: <code>{num(slow)}</code>\n"
+            f"Separation: <code>{gap_txt}</code> · {conf_txt}\n"
+            f"Trend: <code>{trend_txt}</code>\n"
+            f"Volume: <code>{vol_txt}</code>\n"
+            f"\n"
+            f"Price: <code>{num(alert.get('price'))}</code> "
+            f"(ATR {atr_txt})\n"
+            f"Suggested stop: <code>{num(stop)}</code> "
+            f"({self.config.ema_cross_stop_atr_mult:g}×ATR · "
+            f"min {self.config.ema_cross_stop_min_pct * 100:g}%)\n"
+            f"\n"
+            f"<b>Signal only</b> — no position tracked, nothing executed.\n"
+            f"If traded manually, the exit is the opposite cross.\n"
+            f"\n"
+            f"Detected: {display_time}\n"
+            f"\n"
+            f"<i>Informational only — not financial advice.</i>\n"
+            f"━━━━━━━━━━━━━━━━━━━━━━"
+        )
+        return self.send_message(msg, parse_mode='HTML')
+
     def send_startup_message(self):
         msg = f"""\U0001f680 <b>TradeEdge Scanner Started</b>
 
@@ -170,8 +262,13 @@ Strategy (backtested round-4 final):
 - {self.config.trail_atr_mult}×ATR trail · {self.config.initial_stop_atr_mult}×ATR initial stop · {self.config.time_stop_bars}-bar time stop
 - Risk scaled by market breadth (full ≥ {self.config.breadth_threshold})
 
+Second strategy (signal-only, no position tracked):
+- 4H EMA{self.config.ema_cross_fast}/{self.config.ema_cross_slow} crossover
+- Exits: opposite cross (alerts only — nothing executes it)
+
 Schedule:
 - 4H scan: every 4 hours at :05
+- 4H EMA cross scan: every 4 hours at :10
 - Weekly digest: Mondays 09:00 UTC
 
 Alerts are informational only — not trade signals."""
@@ -235,16 +332,33 @@ Alerts are informational only — not trade signals."""
 
         def _dt(s):
             try:
-                return datetime.fromisoformat(s.replace("Z", "+00:00"))
-            except (ValueError, TypeError, AttributeError):
+                dt = datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+                # Tracker trade times are naive UTC ISO strings; normalize so
+                # mixed naive/aware rows compare cleanly against the cutoff.
+                return dt if dt.tzinfo is not None \
+                    else dt.replace(tzinfo=timezone.utc)
+            except (ValueError, TypeError):
                 return None
 
         cutoff = now - timedelta(days=7)
+        recent = []
+        for t in trades:
+            dt = _dt(t.get("exit_time", ""))
+            if dt is not None and dt >= cutoff:
+                recent.append(t)
 
         def stats(rows):
             if not rows:
                 return None
-            rs = [r.get("net_r", 0) or r.get("gross_r", 0) or 0 for r in rows]
+            rs = []
+            for r in rows:
+                v = r.get("net_r")
+                if v is None:
+                    v = r.get("gross_r", 0)
+                try:
+                    rs.append(float(v or 0))
+                except (TypeError, ValueError):
+                    rs.append(0.0)
             wins = [r for r in rs if r > 0]
             return {
                 "n": len(rows),
@@ -255,7 +369,6 @@ Alerts are informational only — not trade signals."""
                 "worst": min(rs),
             }
 
-        recent = [t for t in trades if (_dt(t.get("exit_time", "")) or now) >= cutoff]
         s7 = stats(recent)
         sall = stats(trades)
         if sall is None:
@@ -284,8 +397,9 @@ Alerts are informational only — not trade signals."""
                     sym = o.get("symbol", "?")
                     direction = str(o.get("direction", "?")).upper()
                     entry = o.get("entry")
-                    current = o.get("current_price")
-                    stop = o.get("current_stop") or o.get("initial_stop")
+                    current = o.get("current_price") or o.get("last_price")
+                    stop = (o.get("current_stop") or o.get("trail_stop")
+                            or o.get("initial_stop"))
                     r_multiple = o.get("unrealized_r") or o.get("unrealized_pnl_r")
 
                     if r_multiple is None and entry and current and stop:

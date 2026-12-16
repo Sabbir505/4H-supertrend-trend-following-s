@@ -1,0 +1,54 @@
+{
+  "symbols": 205,
+  "candidates": 17336,
+  "windows": {
+    "full": {
+      "trades": 1480.0,
+      "ret": 2072.2,
+      "dd": 14.5,
+      "sharpe": 2.7,
+      "win": 56.6,
+      "pf": 2.84,
+      "avg_r": 0.5951
+    },
+    "train": {
+      "trades": 572.0,
+      "ret": 437.7,
+      "dd": 14.5,
+      "sharpe": 2.64,
+      "win": 59.3,
+      "pf": 3.53,
+      "avg_r": 0.8189
+    },
+    "holdout": {
+      "trades": 908.0,
+      "ret": 304.0,
+      "dd": 12.1,
+      "sharpe": 2.92,
+      "win": 55.0,
+      "pf": 2.41,
+      "avg_r": 0.4541
+    },
+    "recent": {
+      "trades": 293.0,
+      "ret": 109.9,
+      "dd": 8.7,
+      "sharpe": 4.13,
+      "win": 57.7,
+      "pf": 3.55,
+      "avg_r": 0.7266
+    },
+    "post": {
+      "trades": 92.0,
+      "ret": 19.5,
+      "dd": 1.1,
+      "sharpe": 8.36,
+      "win": 73.9,
+      "pf": 6.25,
+      "avg_r": 0.8169
+    }
+  },
+  "delisted_trades": 153,
+  "delisted_sumR": 4.409839181007154,
+  "total_sumR": 880.6810304983052
+}

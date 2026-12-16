@@ -44,6 +44,8 @@ class TradePlan:
     breakeven_at_r: float | None = None  # after this much gross R, SL moves to entry
     partials: list | None = None         # [(r_mult, fraction), ...]
     atr_pct: float = 0.0                 # ATR% at signal candle (for vol-target sizing)
+    stop_active: bool = True             # False = no protective SL (flip-only exit);
+                                         # sl_frac then only normalises R for accounting
 
 
 def simulate_symbol(df: pd.DataFrame, plans: list[TradePlan],
@@ -106,7 +108,11 @@ def simulate_symbol(df: pd.DataFrame, plans: list[TradePlan],
             #    the bar's open (a real stop-market order fills on the gap),
             #    not at the stop price — only an intrabar pierce fills at
             #    the stop itself (matches the live PositionTracker).
-            if trail_stop is not None:
+            if not plan.stop_active:
+                # Flip-only exits (the bare EMA-cross rule): sl_frac is just
+                # the R yardstick here, so it must never trigger.
+                stop_lvl, stop_hit, stop_reason = sl, False, 'sl'
+            elif trail_stop is not None:
                 stop_lvl = max(sl, trail_stop) if d == 1 else min(sl, trail_stop)
                 stop_hit = ((d == 1 and l[i] <= stop_lvl)
                             or (d == -1 and h[i] >= stop_lvl))

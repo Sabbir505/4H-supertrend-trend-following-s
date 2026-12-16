@@ -47,8 +47,7 @@ def main():
     # production executor, real orders
     ex = FuturesExecutor(cfg)
     pos = {"symbol": SYMBOL, "direction": "BUY", "entry": price,
-           "initial_stop": round(price * 0.97, 8),   # stop 3% below
-           "risk_pct": cfg.risk_pct_full}
+           "initial_stop": round(price * 0.97, 8)}   # stop 3% below
     qty, sizing = ex._qty_for_position(SYMBOL, pos)
     if qty is None:
         print(f"FAIL: {SYMBOL} cannot be traded at this size ({sizing}) — "

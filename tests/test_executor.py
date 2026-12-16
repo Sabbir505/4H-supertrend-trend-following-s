@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 from unittest.mock import MagicMock
+from urllib.parse import urlparse, parse_qs
 
 import pytest
 import requests
@@ -28,6 +29,7 @@ def config():
     c.execution_margin_usdt = 1.0
     c.execution_leverage = 5
     c.execution_max_positions = 15
+    c.execution_sizing = "fixed"   # legacy fixed-mode tests; risk covered below
     return c
 
 
@@ -66,12 +68,32 @@ class FakeSession:
                      "stepSize": "0.001", "minQty": "0.001"},
                     {"filterType": "MIN_NOTIONAL", "notional": "5"},
                 ],
+            }, {
+                "symbol": "BIGUSDT",
+                "filters": [
+                    {"filterType": "LOT_SIZE",
+                     "stepSize": "1", "minQty": "1"},
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                ],
+            }, {
+                "symbol": "1000AAAUSDT",
+                "filters": [
+                    {"filterType": "LOT_SIZE",
+                     "stepSize": "0.1", "minQty": "0.1"},
+                    {"filterType": "MIN_NOTIONAL", "notional": "5"},
+                    {"filterType": "PRICE_FILTER", "tickSize": "0.001"},
+                ],
             }]})
         if "/fapi/v2/positionRisk" in url:
-            return FakeResponse([
+            rows = [
                 {"symbol": "AAAUSDT", "positionAmt": "5"},
                 {"symbol": "NOISEUSDT", "positionAmt": "0"},
-            ])
+            ]
+            # honor a per-symbol query, like the real endpoint
+            want = parse_qs(urlparse(url).query).get("symbol", [None])[0]
+            if want:
+                rows = [r for r in rows if r["symbol"] == want]
+            return FakeResponse(rows)
         if "/fapi/v2/balance" in url:
             return FakeResponse([{"asset": "USDT", "balance": "1000",
                                   "availableBalance": "900"}])
@@ -375,12 +397,99 @@ def test_close_cancels_stop_and_sends_reduce_only(ex):
 
 
 def test_sizing_is_always_fixed_margin(ex):
-    """Every position commits exactly EXECUTION_MARGIN_USDT x leverage,
-    regardless of wallet balance — the balance endpoint is never queried."""
+    """In explicit fixed mode every position commits exactly
+    EXECUTION_MARGIN_USDT x leverage, regardless of wallet balance - the
+    balance/account endpoint is never queried."""
     assert ex.open_position(_pos(entry=1.0, stop=0.9)) is True
     assert ex._qty_by_symbol["AAAUSDT"] == 5.0      # $1 x 5x at price 1.0
     assert not any("/fapi/v2/balance" in c["url"] for c in ex._session.calls), \
         "fixed sizing must not fetch account equity"
+    assert not any("/fapi/v2/account" in c["url"] for c in ex._session.calls), \
+        "fixed sizing must not fetch account equity"
+
+
+def test_risk_sizing_equal_risk_across_stops_and_tiers(ex):
+    ex.config.execution_sizing = "risk"
+    ex.config.execution_equity_override = 1000.0
+    ex.config.risk_pct_full = 0.005
+    ex.config.risk_pct_half = 0.0025
+    ex.config.rs_filter_ema = 50
+    ex.config.rs_strong_long_risk = 0.5
+
+    pos1 = _pos(entry=1.0, stop=0.90)          # 10% stop
+    qty1, label1 = ex._qty_for_position("AAAUSDT", pos1)
+    assert qty1 == 50.0                        # $5 risk / 10% = $50 notional
+    assert label1.startswith("risk 0.50% of $1000.00 equity")
+    assert pos1["execution_sizing_mode"] == "risk"
+    assert pos1["execution_notional_usdt"] == pytest.approx(50.0)
+    assert pos1["execution_margin_usdt"] == pytest.approx(10.0)
+    assert pos1["execution_risk_usdt"] == pytest.approx(5.0)
+
+    pos2 = _pos(entry=1.0, stop=0.80)          # 20% stop -> half notional
+    qty2, _ = ex._qty_for_position("AAAUSDT", pos2)
+    assert qty2 == 25.0
+    assert pos2["execution_risk_usdt"] == pytest.approx(5.0)
+
+    pos3 = _pos(entry=1.0, stop=0.90)
+    pos3["risk_level"] = "half"
+    qty3, label3 = ex._qty_for_position("AAAUSDT", pos3)
+    assert qty3 == 25.0                        # $2.50 risk / 10% = $25
+    assert "[0.5x risk]" in label3
+    assert pos3["execution_risk_usdt"] == pytest.approx(2.5)
+
+    pos4 = _pos(entry=1.0, stop=0.90)
+    pos4["direction"] = "BUY"
+    pos4["rs_ok"] = True
+    qty4, label4 = ex._qty_for_position("AAAUSDT", pos4)
+    assert qty4 == 25.0                        # RS half -> $2.50 risk / 10%
+    assert "[0.5x risk]" in label4
+
+
+def test_risk_sizing_fetches_and_caches_account_equity(ex, monkeypatch):
+    ex.config.execution_sizing = "risk"
+    ex.config.execution_equity_override = 0.0
+    ex.config.risk_pct_full = 0.005
+    ex.config.risk_pct_half = 0.0025
+    # Force live mode and stub signed transport: no network in tests.
+    ex.mode = "live"
+    # Populate the symbol-filter cache before stubbing signed transport.
+    assert ex._filters("AAAUSDT") is not None
+    calls = []
+
+    def fake_signed(method, path, params):
+        calls.append((method, path))
+        return {"totalMarginBalance": "2000.0"}
+
+    monkeypatch.setattr(ex, "_signed", fake_signed)
+    pos = _pos(entry=1.0, stop=0.90)
+    qty, _ = ex._qty_for_position("AAAUSDT", pos)
+    # equity $2000 x 0.5% = $10 risk / 10% stop = $100 notional -> qty100
+    assert qty == 100.0
+    assert calls == [("GET", "/fapi/v2/account")]
+    qty2, _ = ex._qty_for_position("AAAUSDT", _pos(entry=1.0, stop=0.90))
+    assert qty2 == 100.0
+    assert len(calls) == 1, "equity should be cached within the TTL"
+
+
+def test_risk_sizing_falls_back_to_fixed_without_equity(ex):
+    ex.config.execution_sizing = "risk"
+    ex.config.execution_equity_override = 0.0
+    ex.mode = "dry"                            # no network in dry mode
+    pos = _pos(entry=1.0, stop=0.90)
+    qty, label = ex._qty_for_position("AAAUSDT", pos)
+    assert qty == 5.0                          # fallback $1 x 5x
+    assert label.startswith("fixed $1 margin")
+    assert pos["execution_sizing_mode"] == "fixed"
+
+
+def test_qty_for_notional_risk_mode_respects_exchange_floor(ex):
+    ex.config.execution_sizing = "risk"
+    ex.config.execution_equity_override = 100.0
+    ex.config.risk_pct_full = 0.005
+    # $0.50 risk / 20% stop = $2.50 notional -> below $5 exchange floor
+    # and more than 1.5x away, so the existing safety cap skips it.
+    qty, label = ex._qty_for_position("AAAUSDT", _pos(entry=1.0, stop=0.80))
+    assert qty is None and label == "not-tradable"
 
 
 def test_reconcile_manages_only_exchange_positions(ex):
@@ -505,8 +614,21 @@ def test_half_risk_positions_use_half_margin(ex):
     qty_half, label_half = ex._qty_for_position("AAAUSDT", pos_half)
     assert qty_full == 20.0          # $4 x 5x / 1.0
     assert qty_half == 10.0          # $2 x 5x / 1.0
-    assert "[half-risk]" in label_half
-    assert "[half-risk]" not in label_full
+    assert "[0.5x risk]" in label_half
+    assert "[0.5x risk]" not in label_full
+    # Round-7 RS tier stacks on the breadth tier for strong-RS longs
+    # (multipliers compound, matching the backtest risk weights).
+    pos_rs = _pos()                  # direction BUY
+    pos_rs["rs_ok"] = True
+    qty_rs, label_rs = ex._qty_for_position("AAAUSDT", pos_rs)
+    assert qty_rs == 10.0            # $2 (RS half) x 5x / 1.0
+    assert "[0.5x risk]" in label_rs
+    pos_both = _pos()
+    pos_both["rs_ok"] = True
+    pos_both["risk_level"] = "half"
+    qty_both, label_both = ex._qty_for_position("AAAUSDT", pos_both)
+    assert qty_both == 5.0           # $1 (0.25x) x 5x / 1.0
+    assert "[0.25x risk]" in label_both
 
 
 def test_resting_stop_is_disaster_in_close_mode(ex):
@@ -530,3 +652,223 @@ def test_resting_stop_is_disaster_in_close_mode(ex):
     # legacy wick mode: the initial stop / trail is the resting level again
     ex.config.stop_trigger_mode = "wick"
     assert ex._resting_stop(pos) == 0.9
+
+
+# ── untracked closes: positionRisk lookup (never cancel a stop blind) ────
+
+
+def test_market_close_recovers_untracked_qty_from_positionrisk(ex):
+    """A close with no tracked quantity must look the size up from
+    positionRisk and close it — returning True 'blind' used to make the
+    caller cancel the protective stop and forget a live position (reachable
+    via exits on the startup scan before reconcile, or a failed reconcile)."""
+    ex._qty_by_symbol.clear()
+    assert ex._market_close("AAAUSDT", "BUY") is True
+    close_urls = [c["url"] for c in ex._session.calls
+                  if "/fapi/v1/order" in c["url"]
+                  and "reduceOnly=true" in c["url"]]
+    assert close_urls and "quantity=5" in close_urls[0], \
+        "close must use the quantity recovered from positionRisk"
+    assert "AAAUSDT" not in ex._qty_by_symbol
+
+
+def test_market_close_flat_when_untracked_and_not_on_exchange(ex):
+    ex._qty_by_symbol.clear()
+    assert ex._market_close("FLATUSDT", "BUY") is True
+    assert not any("reduceOnly=true" in c["url"] for c in ex._session.calls), \
+        "confirmed-flat must not send a close order"
+
+
+def test_market_close_raises_when_positionrisk_lookup_fails(ex, monkeypatch):
+    """Unknown state must RAISE so the caller keeps the stop in force and
+    registers a pending retry — never cancel a stop on a guess."""
+    monkeypatch.setattr("executor.time.sleep", lambda s: None)
+    real_signed = ex._signed
+    ex._qty_by_symbol.clear()
+    baseline = len(ex._session.calls)
+
+    def down(method, path, params):
+        if path == "/fapi/v2/positionRisk":
+            raise requests.exceptions.ConnectionError("SSL EOF")
+        return real_signed(method, path, params)
+
+    ex._signed = down
+    with pytest.raises(requests.exceptions.RequestException):
+        ex._market_close("AAAUSDT", "BUY")
+    assert not any("allOpenOrders" in c["url"]
+                   for c in ex._session.calls[baseline:]), \
+        "the protective stop must NOT be cancelled on an unverified close"
+
+
+def test_sync_stop_self_heals_when_stop_never_registered(ex):
+    """A tracked position whose stop placement failed (no _last_stop entry)
+    must get its stop (re-)placed by sync_stop, not be skipped forever."""
+    ex._qty_by_symbol["AAAUSDT"] = 5.0     # as reconcile() populates it
+    ex.sync_stop(_pos(trail=0.95))
+    urls = [c["url"] for c in ex._session.calls if "algoOrder" in c["url"]]
+    assert any("triggerPrice=0.95" in u for u in urls)
+    assert ex._last_stop.get("AAAUSDT") == 0.95
+
+
+# ── entry idempotency + notional cap ─────────────────────────────────────
+
+
+def test_qty_for_notional_skips_when_bump_would_oversize(ex):
+    """The one-step bump exists to cross the exchange minimum, not to
+    upsize: a coarse lot step that would turn $5 into $45 must be skipped."""
+    assert ex._qty_for_notional("BIGUSDT", 45.0) is None
+    # a coin with a fine step still trades normally
+    assert ex._qty_for_notional("AAAUSDT", 1.0) == 5.0
+
+
+def test_entry_transport_error_finds_order_by_client_id(ex, monkeypatch):
+    """A lost response on the entry POST must be resolved by querying the
+    order's client id — re-sending blind can double the position."""
+    monkeypatch.setattr("executor.time.sleep", lambda s: None)
+    calls = {"post": 0, "get": 0}
+    real_request = ex._session.request
+
+    def flaky(method, url, headers=None, timeout=None):
+        if "/fapi/v1/order" in url:
+            if method == "POST":
+                calls["post"] += 1
+                raise requests.exceptions.ConnectionError("SSL EOF")
+            calls["get"] += 1
+            return FakeResponse({"orderId": 42, "status": "NEW",
+                                 "executedQty": "5"})
+        return real_request(method, url, headers=headers, timeout=timeout)
+
+    ex._session.request = flaky
+    assert ex.open_position(_pos()) is True
+    assert calls["post"] == 1, "order found on the exchange -> no re-send"
+    assert calls["get"] == 1
+    assert ex._qty_by_symbol["AAAUSDT"] == 5.0, "tracked from executedQty"
+    assert any("algoOrder" in c["url"] for c in ex._session.calls), \
+        "the (real) entry still gets its protective stop"
+
+
+def test_entry_transport_error_retries_when_order_never_landed(ex, monkeypatch):
+    monkeypatch.setattr("executor.time.sleep", lambda s: None)
+    calls = {"post": 0, "get": 0}
+    real_request = ex._session.request
+
+    def flaky(method, url, headers=None, timeout=None):
+        if "/fapi/v1/order" in url:
+            if method == "POST":
+                calls["post"] += 1
+                if calls["post"] == 1:
+                    raise requests.exceptions.ConnectionError("SSL EOF")
+                return FakeResponse({"ok": True})
+            calls["get"] += 1
+            return FakeResponse(
+                {"code": -2013, "msg": "Order does not exist."}, 400)
+        return real_request(method, url, headers=headers, timeout=timeout)
+
+    ex._session.request = flaky
+    assert ex.open_position(_pos()) is True
+    assert calls["post"] == 2, "order never reached the exchange -> retried"
+
+
+def test_symbol_mapping_orders_the_futures_contract(config):
+    """1000x contracts: the executor must place orders under the contract
+    name with stop and sizing scaled by the price scale (PEPEUSDT trades as
+    1000PEPEUSDT at 1000x the spot chart)."""
+    session = FakeSession()
+    ex = FuturesExecutor(config, session=session,
+                         symbol_mapper=lambda s: ("1000AAAUSDT", 1000.0)
+                         if s == "AAAUSDT" else (s, 1.0))
+    pos = _pos(entry=0.001, stop=0.0009)
+    assert ex.open_position(pos) is True
+    order_urls = [c["url"] for c in session.calls
+                  if "/fapi/v1/order" in c["url"]]
+    assert any("symbol=1000AAAUSDT" in u for u in order_urls)
+    assert any("quantity=5" in u for u in order_urls), \
+        "$5 notional / (0.001 x 1000) = 5 contract qty"
+    algo_urls = [c["url"] for c in session.calls if "algoOrder" in c["url"]]
+    assert any("triggerPrice=0.9" in u for u in algo_urls), \
+        "stop 0.0009 spot = 0.9 on the 1000x contract"
+    assert ex._qty_by_symbol["1000AAAUSDT"] == 5.0
+
+
+# ── hardened close lifecycle ─────────────────────────────────────────────
+
+
+def test_close_untracked_virtual_position_never_touches_exchange(ex):
+    """A live signal the executor rejected (sizing/cap) leaves a virtual
+    record marked execution_opened=False; its later exit must not close a
+    manual position or cancel unrelated orders on that symbol."""
+    calls_before = len(ex._session.calls)
+    pos = _pos("MANUALUSDT")
+    pos["execution_opened"] = False
+    ex.close_position(pos, reason="stop")
+    assert len(ex._session.calls) == calls_before
+
+
+def test_dry_reconcile_tracks_virtual_positions_for_close(config):
+    config.execution_mode = "dry"
+    session = FakeSession()
+    ex = FuturesExecutor(config, session=session)
+    ex.reconcile([_pos("AAAUSDT"), _pos("RICHUSDT")])
+    assert ex.open_count == 2
+    ex.close_position(_pos("AAAUSDT"), reason="time")
+    assert ex.open_count == 1
+    # Untracked close must not underflow the dry slot count.
+    ex.close_position(_pos("PHANTOMUSDT"), reason="stop")
+    assert ex.open_count == 1
+    ex.close_position(_pos("RICHUSDT"), reason="time")
+    assert ex.open_count == 0
+    assert not session.calls, "dry mode never sends exchange requests"
+
+
+def test_cancel_failure_after_confirmed_flat_releases_slot_and_retries(
+        ex, monkeypatch):
+    monkeypatch.setattr(ex, "_alert", lambda *a, **k: None)
+    assert ex.open_position(_pos()) is True
+    real_cancel = ex._cancel_symbol_orders
+    calls = {"n": 0}
+
+    def flaky(futs):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise BinanceFuturesError("cancel endpoint down")
+        return real_cancel(futs)
+
+    monkeypatch.setattr(ex, "_cancel_symbol_orders", flaky)
+    ex.close_position(_pos(), reason="test")
+    assert ex.open_count == 0, "flat close releases the slot even if cancel fails"
+    assert "AAAUSDT" not in ex._qty_by_symbol
+    assert "AAAUSDT" in ex._pending_cancels
+    assert "AAAUSDT" in ex.pending_close_symbols()
+    # Re-entry on the symbol is refused until the stray orders are cancelled.
+    assert ex.open_position(_pos()) is False
+    ex.retry_pending_closes()
+    assert "AAAUSDT" not in ex._pending_cancels
+    assert "AAAUSDT" not in ex.pending_close_symbols()
+    assert ex.open_position(_pos()) is True
+
+
+def test_open_position_refuses_pending_close_symbol(ex):
+    ex._pending_closes["AAAUSDT"] = "BUY"
+    before = len(ex._session.calls)
+    assert ex.open_position(_pos()) is False
+    assert ex.open_count == 0
+    assert len(ex._session.calls) == before
+
+
+def test_stop_failure_with_failed_flatten_keeps_position_counted(
+        ex, monkeypatch):
+    monkeypatch.setattr(ex, "_alert", lambda *a, **k: None)
+
+    def no_stop(*a, **k):
+        raise BinanceFuturesError("stop rejected")
+
+    def no_close(*a, **k):
+        raise BinanceFuturesError("flatten rejected")
+
+    monkeypatch.setattr(ex, "_place_stop", no_stop)
+    monkeypatch.setattr(ex, "_market_close", no_close)
+    assert ex.open_position(_pos()) is True, \
+        "still-open entry must stay tracked so sync_stop can protect it"
+    assert ex.open_count == 1
+    assert "AAAUSDT" in ex._qty_by_symbol
+    assert "AAAUSDT" in ex._tracked_futs
