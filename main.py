@@ -2,8 +2,8 @@
 Supertrend Trend-Ride Signal Bot
 Scans top 100 coins by volume and market cap for 4H Supertrend flip entries
 (longs above EMA200, shorts gated by BTC's Supertrend regime), manages virtual
-positions with a chandelier ATR trail, flip exits and a 7-day time stop, and
-scales position risk by market breadth. Sends alerts to Telegram.
+positions with a chandelier ATR trail, flip exits and a directional time stops (144-bar long / 60-bar short),
+and scales position risk by market breadth/RS tiers. Sends alerts to Telegram.
 """
 
 import schedule
@@ -417,10 +417,11 @@ def run_scan():
         return
     logger.info(
         "Scanning %d symbols on %s (%d held) (ST ATR%d/%s, EMA%d longs, "
-        "BTC-ST shorts, trail %sxATR, time stop %d bars) breadth=%.2f risk=%s",
+        "BTC-ST shorts, trail %sxATR, time stop %d short/%d long) breadth=%.2f risk=%s",
         total, config.scan_timeframe, len(held), config.supertrend_atr_period,
         config.supertrend_multiplier, config.ema_filter_period,
         config.trail_atr_mult, config.time_stop_bars,
+        config.time_stop_long_bars,
         market_data['breadth'],
         'full' if market_data['breadth'] >= config.breadth_threshold else 'half',
     )
@@ -770,12 +771,15 @@ if __name__ == "__main__":
     logger.info(f"Strategy: ST ATR{config.supertrend_atr_period}/{config.supertrend_multiplier} "
                 f"trail {config.trail_atr_mult}x ({config.trail_atr_mode} "
                 f"ATR{config.trail_atr_period}), initial stop {config.initial_stop_atr_mult}x, "
-                f"{config.stop_trigger_mode}-trigger, time stop {config.time_stop_bars} bars")
+                f"{config.stop_trigger_mode}-trigger, time stop {config.time_stop_bars} bars short / "
+                    f"{config.time_stop_long_bars} bars long, sizing {config.execution_sizing}")
     if config.stop_trigger_mode == "close" and config.disaster_stop_mult <= 0:
         logger.warning("DISASTER_STOP_MULT=0: close-triggered positions run "
                        "with NO resting exchange stop between scans")
     logger.info(f"Gates: longs EMA{config.ema_filter_period}, shorts BTC-ST; "
-                f"breadth risk at {config.breadth_threshold}")
+                f"breadth risk {config.breadth_threshold}; Long RSI>={config.btc_rsi_long_min} ext<={config.long_max_ema_dist}, "
+                f"flip range>={config.long_min_range_atr}xATR{config.supertrend_atr_period}; short ADX<={config.short_adx_max}, "
+                f"ATR>={config.short_atr_min_pct}%, ret20>={config.short_min_ret20}; skipStrongRS={config.skip_strong_rs_longs}")
     logger.info(f"Timeframe: {config.scan_timeframe} | Max per scan: {config.max_signals_per_scan}")
     if ema_scanner is not None:
         logger.info(f"Second strategy: EMA{config.ema_cross_fast}/"

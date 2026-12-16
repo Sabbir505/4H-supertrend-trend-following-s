@@ -250,28 +250,54 @@ class TelegramBot:
         return self.send_message(msg, parse_mode='HTML')
 
     def send_startup_message(self):
+        c = self.config
+        if getattr(c, "execution_sizing", "fixed") == "risk":
+            sizing = (f"equal-risk {c.risk_pct_full * 100:.2f}% full / "
+                      f"{c.risk_pct_half * 100:.2f}% half per trade "
+                      f"(equity x tier / stop distance)")
+        else:
+            sizing = (f"fixed ${c.execution_margin_usdt:g} margin x "
+                      f"{c.execution_leverage}x leverage (breadth/RS tiers)")
+        skip_rs = ("\n  (strong-RS longs skipped)"
+                   if getattr(c, "skip_strong_rs_longs", False) else "")
+        rs_suffix = ""
+        if (not getattr(c, "skip_strong_rs_longs", False)
+                and getattr(c, "rs_strong_long_risk", 1.0) < 1.0):
+            rs_suffix = f" · RS-tier longs {c.rs_strong_long_risk:g}x"
         msg = f"""\U0001f680 <b>TradeEdge Scanner Started</b>
 
 Connected to Binance
 Scanning top 100 by volume + top 100 by market cap
 
-Strategy (backtested round-4 final):
-- 4H Supertrend({self.config.supertrend_atr_period}/{self.config.supertrend_multiplier}) trend-ride
-- Longs: flip + close &gt; EMA{self.config.ema_filter_period}
-- Shorts: flip + BTC Supertrend bearish
-- {self.config.trail_atr_mult}×ATR trail · {self.config.initial_stop_atr_mult}×ATR initial stop · {self.config.time_stop_bars}-bar time stop
-- Risk scaled by market breadth (full ≥ {self.config.breadth_threshold})
+Strategy (Round 10 live config):
+- 4H Supertrend({c.supertrend_atr_period}/{c.supertrend_multiplier}) trend-ride
+- Longs: flip + close &gt; EMA{c.ema_filter_period} + quality A/B
+  + BTC RSI14 &gt;= {c.btc_rsi_long_min:g}
+  + close &lt;= EMA200 x {1.0 + c.long_max_ema_dist:g}
+  + flip range &gt;= {c.long_min_range_atr:g}x ATR10{skip_rs}
+- Shorts: flip + BTC Supertrend bearish + quality B
+  + BTC 60-bar return &lt;= {c.short_btc_ret60_max * 100:g}%
+  + ADX14 &lt;= {c.short_adx_max:g}
+  + ATR10% &gt;= {c.short_atr_min_pct:g}
+  + 20-bar return &gt;= {c.short_min_ret20 * 100:g}%
+- Exits: {c.trail_atr_mult:g}x ATR({c.trail_atr_period}) rolling trail
+  armed at +{c.trail_start_r:g}R · {c.initial_stop_atr_mult:g}x ATR initial stop (min 2%)
+  · disaster {c.disaster_stop_mult:g}x ATR capped at {c.disaster_stop_cap * 100:g}%
+  · time stop {c.time_stop_long_bars}-bar long / {c.time_stop_bars}-bar short
+- ATR% band: {c.atr_min_pct:g}% - {c.atr_max_pct:g}%
+- Sizing: {sizing}
+- Execution mode: {c.execution_mode}{rs_suffix}
 
 Second strategy (signal-only, no position tracked):
-- 4H EMA{self.config.ema_cross_fast}/{self.config.ema_cross_slow} crossover
-- Exits: opposite cross (alerts only — nothing executes it)
+- 4H EMA{c.ema_cross_fast}/{c.ema_cross_slow} crossover
+- Exits: opposite cross (alerts only - nothing executes it)
 
 Schedule:
 - 4H scan: every 4 hours at :05
 - 4H EMA cross scan: every 4 hours at :10
 - Weekly digest: Mondays 09:00 UTC
 
-Alerts are informational only — not trade signals."""
+Alerts are informational only - not financial advice."""
         self.send_message(msg)
 
     def send_error_alert(self, context: str, error: Exception | str) -> bool:
