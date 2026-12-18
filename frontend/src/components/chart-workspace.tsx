@@ -1563,13 +1563,45 @@ export function ChartWorkspace({
                           className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/20"
                           style={{ backgroundColor: ind.color }}
                         />
-                        <span className="w-12 shrink-0 font-mono text-[10px] uppercase text-muted-foreground">
+                        <span className="w-16 shrink-0 truncate font-mono text-[10px] uppercase text-muted-foreground">
                           {ind.kind}
                         </span>
                         {ind.kind === "volume" || ind.kind === "macd" ? (
                           <span className="flex-1 text-[10px] text-muted-foreground">
                             {ind.kind === "macd" ? "12, 26, 9" : "price pane"}
                           </span>
+                        ) : ind.kind === "supertrend" ? (
+                          <>
+                            <input
+                              type="number"
+                              min={1}
+                              max={400}
+                              value={ind.period}
+                              onChange={(event) =>
+                                updateIndicator(ind.id, {
+                                  period: Math.max(1, Number(event.target.value) || 1),
+                                })
+                              }
+                              aria-label="supertrend atr period"
+                              title="ATR period"
+                              className="w-12 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-foreground focus:border-[#d9a441]/50 focus:outline-none"
+                            />
+                            <input
+                              type="number"
+                              min={0.5}
+                              max={10}
+                              step={0.1}
+                              value={ind.multiplier ?? 3.5}
+                              onChange={(event) =>
+                                updateIndicator(ind.id, {
+                                  multiplier: Math.max(0.1, Number(event.target.value) || 3.5),
+                                })
+                              }
+                              aria-label="supertrend multiplier"
+                              title="ATR multiplier"
+                              className="w-12 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-foreground focus:border-[#d9a441]/50 focus:outline-none"
+                            />
+                          </>
                         ) : (
                           <input
                             type="number"
@@ -1597,7 +1629,7 @@ export function ChartWorkspace({
                     ))}
                   </ul>
                   <div className="mt-3 flex flex-wrap gap-1 border-t border-border pt-2">
-                    {(["ema", "sma", "wma", "bb", "vwap", "rsi", "stoch", "atr", "mfi", "obv", "macd", "volume"] as const).map((kind) => (
+                    {(["ema", "sma", "wma", "supertrend", "bb", "vwap", "rsi", "stoch", "atr", "mfi", "obv", "macd", "volume"] as const).map((kind) => (
                       <button
                         key={kind}
                         type="button"

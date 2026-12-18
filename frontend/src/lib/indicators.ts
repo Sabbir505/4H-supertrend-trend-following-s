@@ -191,6 +191,80 @@ export function atr(
 }
 
 /**
+ * Supertrend (ATR period, multiplier) — mirrors the strategy's
+ * `scanner.compute_supertrend` exactly: pandas-style ewm ATR (seeded on the
+ * first bar, alpha = 1/period), the previous-close band clamp and the same
+ * flip state machine, so the 4H line matches the levels the bot trades.
+ * direction: 1 = bullish (line below price), -1 = bearish (line above).
+ */
+export function supertrend(
+  bars: Array<{ high: number; low: number; close: number }>,
+  period = 10,
+  multiplier = 3.5
+): { line: (number | null)[]; direction: (number | null)[] } {
+  const n = bars.length;
+  const line: (number | null)[] = new Array(n).fill(null);
+  const direction: (number | null)[] = new Array(n).fill(null);
+  if (period <= 0 || n === 0) return { line, direction };
+
+  // ATR as TR.ewm(com=period-1, adjust=False) — scanner.compute_atr.
+  const tr = trueRange(bars);
+  const atrVals: number[] = new Array(n);
+  const alpha = 1 / period;
+  atrVals[0] = tr[0];
+  for (let i = 1; i < n; i++) {
+    atrVals[i] = alpha * tr[i] + (1 - alpha) * atrVals[i - 1];
+  }
+
+  const basicUpper: number[] = new Array(n);
+  const basicLower: number[] = new Array(n);
+  const finalUpper: number[] = new Array(n);
+  const finalLower: number[] = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const hl2 = (bars[i].high + bars[i].low) / 2;
+    basicUpper[i] = hl2 + multiplier * atrVals[i];
+    basicLower[i] = hl2 - multiplier * atrVals[i];
+    finalUpper[i] = basicUpper[i];
+    finalLower[i] = basicLower[i];
+  }
+  for (let i = 1; i < n; i++) {
+    const prevClose = bars[i - 1].close;
+    if (basicUpper[i] <= finalLower[i - 1] || prevClose > finalUpper[i - 1]) {
+      finalUpper[i] = basicUpper[i];
+    } else {
+      finalUpper[i] =
+        basicUpper[i] < finalUpper[i - 1] ? basicUpper[i] : finalUpper[i - 1];
+    }
+    if (basicLower[i] >= finalUpper[i - 1] || prevClose < finalLower[i - 1]) {
+      finalLower[i] = basicLower[i];
+    } else {
+      finalLower[i] =
+        basicLower[i] > finalLower[i - 1] ? basicLower[i] : finalLower[i - 1];
+    }
+  }
+
+  let dir: 1 | -1 = bars[0].close >= finalUpper[0] ? 1 : -1;
+  let st = dir === 1 ? finalLower[0] : finalUpper[0];
+  line[0] = st;
+  direction[0] = dir;
+  for (let i = 1; i < n; i++) {
+    const close = bars[i].close;
+    if (dir === 1 && close < st) {
+      dir = -1;
+      st = finalUpper[i];
+    } else if (dir === -1 && close > st) {
+      dir = 1;
+      st = finalLower[i];
+    } else {
+      st = dir === -1 ? finalUpper[i] : finalLower[i];
+    }
+    line[i] = st;
+    direction[i] = dir;
+  }
+  return { line, direction };
+}
+
+/**
  * Stochastic (14, 3, 3): %K smoothed over `kSmooth`, %D an SMA of %K over
  * `dPeriod`. Returns both aligned to the input bars.
  */
@@ -343,14 +417,17 @@ export type IndicatorKind =
   | "mfi"
   | "obv"
   | "macd"
+  | "supertrend"
   | "volume";
 
 export interface IndicatorConfig {
   id: string;
   kind: IndicatorKind;
-  /** Lookback for ema/sma/bb/rsi. Ignored by volume/macd. */
+  /** Lookback for ema/sma/bb/rsi/supertrend. Ignored by volume/macd. */
   period: number;
   color: string;
+  /** Supertrend ATR multiplier (ignored by other kinds). Default 3.5. */
+  multiplier?: number;
   /** RSI/MACD render in their own pane; everything else overlays the price pane. */
   pane?: boolean;
 }
@@ -366,12 +443,25 @@ export const INDICATOR_PALETTE = [
   "#a3e635",
 ];
 
+const SUPERTREND_DEFAULT: IndicatorConfig = {
+  id: "supertrend-10",
+  kind: "supertrend",
+  period: 10,
+  multiplier: 3.5,
+  color: "#34d399",
+};
+
 export const DEFAULT_INDICATORS: IndicatorConfig[] = [
   { id: "ema-22", kind: "ema", period: 22, color: "#7dd3fc" },
   { id: "ema-200", kind: "ema", period: 200, color: "#c084fc" },
+  SUPERTREND_DEFAULT,
   { id: "volume", kind: "volume", period: 0, color: "#8f887a" },
   { id: "rsi-14", kind: "rsi", period: 14, color: "#38bdf8", pane: true },
 ];
+
+function formatMultiplier(value: number): string {
+  return Number.isInteger(value) ? String(value) : String(Number(value.toFixed(2)));
+}
 
 export function indicatorLabel(ind: IndicatorConfig): string {
   if (ind.kind === "volume") return "Volume";
@@ -382,6 +472,8 @@ export function indicatorLabel(ind: IndicatorConfig): string {
   if (ind.kind === "mfi") return `MFI ${ind.period}`;
   if (ind.kind === "vwap") return "VWAP";
   if (ind.kind === "obv") return "OBV";
+  if (ind.kind === "supertrend")
+    return `Supertrend ${ind.period}, ${formatMultiplier(ind.multiplier ?? 3.5)}`;
   return `${ind.kind.toUpperCase()} ${ind.period}`;
 }
 
@@ -393,6 +485,15 @@ export function newIndicator(kind: IndicatorKind, existing: IndicatorConfig[]): 
 
   if (kind === "volume") {
     return { id: `volume-${Date.now().toString(36)}`, kind, period: 0, color };
+  }
+  if (kind === "supertrend") {
+    return {
+      id: `supertrend-${Date.now().toString(36)}`,
+      kind,
+      period: 10,
+      multiplier: 3.5,
+      color,
+    };
   }
   if (kind === "macd") {
     return { id: `macd-${Date.now().toString(36)}`, kind, period: 0, color, pane: true };
@@ -417,7 +518,8 @@ export function newIndicator(kind: IndicatorKind, existing: IndicatorConfig[]): 
 // Global, not per-symbol: a trader picks their indicator set once and expects
 // every chart to honour it.
 
-const STORAGE_KEY = "tradeedge.indicators.v1";
+const STORAGE_KEY = "tradeedge.indicators.v2";
+const LEGACY_STORAGE_KEY = "tradeedge.indicators.v1";
 const listeners = new Set<() => void>();
 let snapshot: IndicatorConfig[] | null = null;
 let snapshotRaw: string | null = null;
@@ -438,9 +540,11 @@ function isConfig(value: unknown): value is IndicatorConfig {
       c.kind === "mfi" ||
       c.kind === "obv" ||
       c.kind === "macd" ||
+      c.kind === "supertrend" ||
       c.kind === "volume") &&
     typeof c.period === "number" &&
-    typeof c.color === "string"
+    typeof c.color === "string" &&
+    (c.multiplier === undefined || typeof c.multiplier === "number")
   );
 }
 
@@ -452,6 +556,26 @@ function read(): IndicatorConfig[] {
   let raw: string | null = null;
   try {
     raw = window.localStorage.getItem(STORAGE_KEY);
+    if (raw == null) {
+      // One-time v1 → v2 migration: keep the trader's set and append the
+      // Supertrend the strategy follows if it is not already there.
+      const legacy = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacy) {
+        const value = JSON.parse(legacy);
+        if (Array.isArray(value)) {
+          const migrated = value.filter(isConfig);
+          if (!migrated.some((c) => c.kind === "supertrend")) {
+            migrated.push({ ...SUPERTREND_DEFAULT });
+          }
+          raw = JSON.stringify(migrated);
+          try {
+            window.localStorage.setItem(STORAGE_KEY, raw);
+          } catch {
+            // Keep the migrated set in memory for this session.
+          }
+        }
+      }
+    }
   } catch {
     // Storage disabled — defaults still render.
   }
@@ -490,7 +614,13 @@ function write(next: IndicatorConfig[]) {
 function subscribe(listener: () => void) {
   listeners.add(listener);
   function onStorage(event: StorageEvent) {
-    if (event.key !== null && event.key !== STORAGE_KEY) return;
+    if (
+      event.key !== null &&
+      event.key !== STORAGE_KEY &&
+      event.key !== LEGACY_STORAGE_KEY
+    ) {
+      return;
+    }
     snapshot = null;
     snapshotRaw = null;
     listener();

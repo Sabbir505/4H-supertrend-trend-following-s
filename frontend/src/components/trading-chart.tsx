@@ -32,12 +32,14 @@ import {
   atr as atrCalc,
   bollinger,
   ema,
+  indicatorLabel,
   macd as macdCalc,
   mfi as mfiCalc,
   obv as obvCalc,
   rsi,
   sma,
   stochastic,
+  supertrend as supertrendCalc,
   vwap as vwapCalc,
   wma as wmaCalc,
   type IndicatorConfig,
@@ -249,6 +251,14 @@ interface PendingShape {
   currentPx: { x: number; y: number };
 }
 
+interface SupertrendDraw {
+  id: string;
+  color: string;
+  times: number[];
+  line: (number | null)[];
+  direction: (number | null)[];
+}
+
 interface OverlayParams {
   ctx: CanvasRenderingContext2D;
   width: number;
@@ -268,6 +278,10 @@ interface OverlayParams {
   hideDrawings: boolean;
   /** Ascending bar times for the series currently on screen. */
   barTimes?: readonly number[];
+  /** Supertrend lines drawn on the canvas (per-run colour, no gap bridges). */
+  supertrends: SupertrendDraw[];
+  /** Indicator ids hidden via their legend eye toggles. */
+  hiddenIndicatorIds: Set<string>;
 }
 
 /**
@@ -559,6 +573,8 @@ function drawOverlay(params: OverlayParams) {
     measure,
     hideDrawings,
     barTimes,
+    supertrends,
+    hiddenIndicatorIds,
   } = params;
 
   ctx.clearRect(0, 0, width, height);
@@ -581,6 +597,48 @@ function drawOverlay(params: OverlayParams) {
     const c = series.priceToCoordinate(p);
     return c == null ? null : (c as number);
   };
+
+  // ── Supertrend overlays ──────────────────────────────────────────────────
+  // Drawn on the canvas rather than as LineSeries: the line jumps from one
+  // band to the opposite band at a flip, and a series would either draw a
+  // diagonal connector across that gap or bridge the other-direction stretch
+  // between two runs of the same colour. Each contiguous direction run is
+  // its own polyline, so flips break cleanly with no connector.
+  for (const st of supertrends) {
+    if (hiddenIndicatorIds.has(st.id)) continue;
+    ctx.save();
+    ctx.lineWidth = 1;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    let runDir: number | null = null;
+    let open = false;
+    for (let i = 0; i < st.line.length; i++) {
+      const value = st.line[i];
+      const dir = st.direction[i];
+      const x = toX(st.times[i]);
+      const y = value == null ? null : toY(value);
+      if (value == null || dir == null || x == null || y == null) {
+        if (open) {
+          ctx.stroke();
+          open = false;
+          runDir = null;
+        }
+        continue;
+      }
+      if (!open || dir !== runDir) {
+        if (open) ctx.stroke();
+        ctx.beginPath();
+        ctx.strokeStyle = dir === 1 ? st.color : "#f87171";
+        ctx.moveTo(x, y);
+        open = true;
+        runDir = dir;
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    if (open) ctx.stroke();
+    ctx.restore();
+  }
 
   // ── Signal marker ────────────────────────────────────────────────────────
   if (marker) {
@@ -1231,6 +1289,10 @@ export function TradingChart({
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
   const overlaysRef = useRef<Array<{ config: IndicatorConfig; series: ISeriesApi<"Line"> }>>([]);
   const bbGroupsRef = useRef<Array<{ config: IndicatorConfig; upper: ISeriesApi<"Line">; mid: ISeriesApi<"Line">; lower: ISeriesApi<"Line"> }>>([]);
+  /** Supertrend lines for the overlay canvas, refreshed with the chart data. */
+  const stDrawRef = useRef<SupertrendDraw[]>([]);
+  /** Legend-eye hidden indicator ids, readable from the canvas draw loop. */
+  const hiddenIdsRef = useRef<Set<string>>(new Set());
   const paneGroupsRef = useRef<Array<{ config: IndicatorConfig; lines: ISeriesApi<"Line">[]; hist: ISeriesApi<"Histogram"> | null }>>([]);
   const replayIndexRef = useRef<number | null>(null);
   const applyChartDataRef = useRef<((count: number | null, preserveView?: boolean) => void) | null>(null);
@@ -1246,7 +1308,7 @@ export function TradingChart({
   // The chart is rebuilt when the indicator set changes, so the effect keys off
   // a stable signature rather than array identity (a new array every render).
   const indicatorKey = indicators
-    .map((i) => `${i.id}:${i.kind}:${i.period}:${i.color}`)
+    .map((i) => `${i.id}:${i.kind}:${i.period}:${i.multiplier ?? ""}:${i.color}`)
     .join("|");
 
   const { drawings, addDrawing, updateDrawing, removeDrawing, clearDrawings, undo, redo } =
@@ -1451,9 +1513,11 @@ export function TradingChart({
   const hiddenKey = hiddenIndicatorIds.join("|");
   useEffect(() => {
     const hidden = new Set(hiddenKey ? hiddenKey.split("|") : []);
+    hiddenIdsRef.current = hidden;
     for (const { id, series } of indicatorSeriesRef.current) {
       series.applyOptions({ visible: !hidden.has(id) });
     }
+    drawRef.current();
   }, [hiddenKey, status]);
 
   // Bar-close countdown, TV-style: a tag on the price scale just below the
@@ -1773,6 +1837,10 @@ export function TradingChart({
 
       try {
         for (const config of indicatorsRef.current) {
+          // Supertrend is painted on the overlay canvas (applyChartData
+          // computes it into stDrawRef) so flips never draw a connector.
+          if (config.kind === "supertrend") continue;
+
           if (config.kind === "volume") {
             volumeSeries = chartApi.addSeries(lwc.HistogramSeries, {
               priceScaleId: "volume",
@@ -1991,6 +2059,8 @@ export function TradingChart({
       // Current-value pills on the axis for every indicator (TV-style);
       // volume lives on a hidden scale so a label would dangle in space.
       for (const { id, series: s } of createdSeries) {
+        const cfg = indicatorsRef.current.find((c) => c.id === id);
+        if (cfg?.kind === "supertrend") continue;
         s.applyOptions({ lastValueVisible: true });
       }
       volumeSeriesRef.current = volumeSeries;
@@ -2039,6 +2109,8 @@ export function TradingChart({
           measure: measureRef.current ?? measureResultRef.current,
           hideDrawings: hideDrawingsRef.current,
           barTimes: barTimesRef.current,
+          supertrends: stDrawRef.current,
+          hiddenIndicatorIds: hiddenIdsRef.current,
         });
       };
       drawRef.current = draw;
@@ -2267,6 +2339,27 @@ export function TradingChart({
             });
           }
 
+          const stDraw: SupertrendDraw[] = [];
+          for (const config of indicatorsRef.current) {
+            if (config.kind !== "supertrend") continue;
+            const mult = config.multiplier ?? 3.5;
+            const st = supertrendCalc(visible, config.period, mult);
+            stDraw.push({
+              id: config.id,
+              color: config.color,
+              times: visible.map((b) => b.time),
+              line: st.line,
+              direction: st.direction,
+            });
+            legendEntries.push({
+              id: config.id,
+              label: indicatorLabel(config),
+              color: config.color,
+              values: [st.line],
+            });
+          }
+          stDrawRef.current = stDraw;
+
           for (const { config, lines, hist } of paneGroupsRef.current) {
             if (config.kind === "mfi") {
               const values = mfiCalc(
@@ -2346,6 +2439,9 @@ export function TradingChart({
 
           legendRef.current = { bars: visible, entries: legendEntries };
 
+          // The overlay canvas paints Supertrend; keep it in sync on live
+          // refreshes too (preserveView returns before the viewport reset).
+          scheduleDraw();
           if (preserveView) return;
           if (count == null) {
             const from = Math.max(0, total - visibleBars);
