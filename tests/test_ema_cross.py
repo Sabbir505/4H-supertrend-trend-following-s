@@ -108,8 +108,12 @@ def config():
     assert cfg.ema_cross_vol_mult == 1.2      # shipped defaults
     assert cfg.ema_cross_confirm_bars == 1
     assert cfg.ema_cross_direction == 'long'
+    assert cfg.ema_cross_atr_max_pct == 5.0
+    assert cfg.ema_cross_cross_ret_max == 0.15
     cfg.ema_cross_trend_ema = 0
     cfg.ema_cross_vol_mult = 0.0
+    cfg.ema_cross_atr_max_pct = 0.0
+    cfg.ema_cross_cross_ret_max = 0.0
     cfg.ema_cross_confirm_bars = 0
     cfg.ema_cross_direction = 'both'
     cfg.ema_cross_min_bars = 165
@@ -359,6 +363,45 @@ def test_volume_gate_passes_on_a_participation_spike():
 
     assert state['vol_ratio'] > 1.2
     assert state['cross'] == 1
+
+
+def test_atr_cap_blocks_a_high_volatility_cross():
+    """Synthetic frame ATR is ~2% of price; a 1% cap vetoes, the shipped
+    5% cap passes."""
+    df = _frame(_crossing(up=True))
+    blocked = evaluate_last_bar(df, 20, 55, 14, atr_max_pct=1.0)
+    allowed = evaluate_last_bar(df, 20, 55, 14, atr_max_pct=5.0)
+
+    assert blocked['cross'] == 0
+    assert blocked['atr_pct'] > 1.0
+    assert allowed['cross'] == 1
+
+
+def test_cross_return_cap_blocks_a_blowoff_bar():
+    """A cross whose own bar moved more than the cap is a blow-off, not a
+    trend change; a normal crossing bar passes."""
+    df = _frame(_crossing(up=True))
+    blocked = evaluate_last_bar(df, 20, 55, 14, cross_ret_max=0.001)
+    allowed = evaluate_last_bar(df, 20, 55, 14, cross_ret_max=0.15)
+
+    assert blocked['cross'] == 0
+    assert blocked['cross_ret'] > 0.001
+    assert allowed['cross'] == 1
+
+
+def test_scanner_wires_the_blowoff_gates(config):
+    """The scanner must pass the configured caps into evaluate_last_bar."""
+    config.ema_cross_atr_max_pct = 1.0
+    result = EmaCrossScanner(
+        config, FakeData({'AAAUSDT': _frame(_crossing(up=True))})).scan('4h')
+    assert result['signals'] == []
+
+    config.ema_cross_atr_max_pct = 5.0
+    config.ema_cross_cross_ret_max = 0.15
+    result = EmaCrossScanner(
+        config, FakeData({'AAAUSDT': _frame(_crossing(up=True))})).scan('4h')
+    assert len(result['signals']) == 1
+    assert result['signals'][0]['cross_ret'] > 0
 
 
 def test_direction_long_suppresses_sell_signals(config):

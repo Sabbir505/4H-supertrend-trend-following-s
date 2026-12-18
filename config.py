@@ -350,6 +350,15 @@ class Config:
         self.ema_cross_trend_ema = self._get_int("EMA_CROSS_TREND_EMA", 200)
         # Volume gate: the alerting bar's volume vs its own 20-bar mean.
         self.ema_cross_vol_mult = self._get_float("EMA_CROSS_VOL_MULT", 1.2)
+        # Blow-off gates (Round-11 study, backtest/EMA_CROSS_REPORT.md §6):
+        # reject a signal when ATR(14) is more than ATR_MAX_PCT% of price, or
+        # when the cross bar itself moved more than CROSS_RET_MAX (0.15 =
+        # 15%). Blocks parabolic-pump crosses like NOTUSDT 2026-12-17
+        # (ATR 10.9%, cross bar +102%). 0 disables either gate.
+        self.ema_cross_atr_max_pct = self._get_float(
+            "EMA_CROSS_ATR_MAX_PCT", 5.0)
+        self.ema_cross_cross_ret_max = self._get_float(
+            "EMA_CROSS_CROSS_RET_MAX", 0.15)
         # Bars the crossover must survive before it alerts. 1 means the
         # signal fires on the bar AFTER the cross, only if it still holds.
         self.ema_cross_confirm_bars = self._get_int("EMA_CROSS_CONFIRM_BARS", 1)
@@ -537,6 +546,10 @@ class Config:
         fix("ema_cross_trend_ema", lambda v: v >= 0, 200,
             "must be >= 0 (0 disables)")
         fix("ema_cross_vol_mult", lambda v: v >= 0, 1.2, "must be >= 0")
+        fix("ema_cross_atr_max_pct", lambda v: v >= 0, 5.0,
+            "must be >= 0 (0 disables)")
+        fix("ema_cross_cross_ret_max", lambda v: v >= 0, 0.15,
+            "must be >= 0 (0 disables)")
         fix("ema_cross_confirm_bars", lambda v: v >= 0, 1, "must be >= 0")
         if self.ema_cross_min_bars < 1:
             self.ema_cross_min_bars = max(

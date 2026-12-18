@@ -70,6 +70,7 @@ DEFAULT = dict(
     rsi_max=100.0, rsi_min=0.0,
     atr_min=0.0, atr_max=100.0,
     vol_mult=0.0,
+    cross_ret_max=0.0,  # cross bar's own return cap (blow-off guard)
     direction='both',   # both | long | short
     btc_exit=False,     # force-flat longs while BTC is below its 4H EMA200
     stop=0.0,           # protective SL in ATRs (0 = none)
@@ -194,6 +195,15 @@ def make_plans(df: pd.DataFrame, cfg: dict) -> tuple[list, np.ndarray]:
         vm = df['volume'] > cfg['vol_mult'] * df['volume'].rolling(20).mean()
         longs &= vm
         shorts &= vm
+    if cfg.get('cross_ret_max', 0.0):
+        # The cross bar is `confirm` bars back (the bar that closed through
+        # the slow EMA). Reject crosses created by one oversized candle —
+        # the blow-off guard shipped in ema_cross.py (Round 11).
+        bar_ret = c / c.shift(1) - 1.0
+        cross_ret = bar_ret.shift(cfg['confirm'])
+        cap = float(cfg['cross_ret_max'])
+        longs &= cross_ret <= cap
+        shorts &= cross_ret >= -cap
     if cfg['direction'] == 'long':
         shorts &= False
     elif cfg['direction'] == 'short':
@@ -486,6 +496,33 @@ def stage5(frames, btc):
         print(f"  {label:16s} {t['exit_reason'].value_counts().to_dict()}")
 
 
+def stage6(frames, btc):
+    """Round 11: blow-off gates on the shipped v2 stack (ATR% ceiling and
+    cross-bar return ceiling). Writes results/ema_round11_blowoff.csv."""
+    V2 = dict(stop=2.0, trend_ema=200, direction='long', vol_mult=1.2,
+              confirm=1)
+    cands = [
+        ('v2', {}),
+        ('cross_ret<=0.15', {'cross_ret_max': 0.15}),
+        ('atr_max=3.5', {'atr_max': 3.5}),
+        ('atr_max=4.0', {'atr_max': 4.0}),
+        ('atr_max=5.0', {'atr_max': 5.0}),
+        ('atr_max=5.0+cross_ret<=0.15 (shipped)',
+         {'atr_max': 5.0, 'cross_ret_max': 0.15}),
+    ]
+    rows = []
+    for label, over in cands:
+        t = run({**DEFAULT, **V2, **over}, frames, btc)
+        for split, lo, hi in (('IS', START, IS_END), ('OOS', IS_END, END),
+                              ('FULL', START, END)):
+            rows.append(summarize(slice_trades(t, lo, hi), label, split))
+    df = pd.DataFrame(rows)
+    cols = ['variant', 'split', 'trades', 'win_rate', 'avg_r',
+            'profit_factor', 't_stat', 'dd_r']
+    print(df[[c for c in cols if c in df]].to_string(index=False))
+    df.to_csv(RESULTS / 'ema_round11_blowoff.csv', index=False)
+
+
 def main():
     stage = sys.argv[1] if len(sys.argv) > 1 else 'stage1'
     frames = load_frames()
@@ -502,6 +539,8 @@ def main():
         stage4(frames, btc)
     elif stage == 'stage5':
         stage5(frames, btc)
+    elif stage == 'stage6':
+        stage6(frames, btc)
     else:
         raise SystemExit(f"unknown stage {stage!r}")
 

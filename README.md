@@ -104,13 +104,16 @@ For a BUY (SELL mirrored):
 Runs alongside the Supertrend engine on the same universe and shares
 `signals.json`, the dashboard and the Telegram channel.
 
-- **Rule (v2, tuned against 2023-2026 data):** BUY when EMA20 closes above
-  EMA55 on a closed 4H candle, **and** the close is above EMA200, **and** the
-  alerting bar's volume is ≥1.2× its 20-bar average, **and** the cross still
-  holds one bar later. SELL is the mirror image and ships OFF — it lost money
-  in every window tested. Before/after: `backtest/EMA_CROSS_REPORT.md`.
-  Each gate is separately configurable (EMA_CROSS_TREND_EMA,
-  EMA_CROSS_VOL_MULT, EMA_CROSS_CONFIRM_BARS, EMA_CROSS_DIRECTION).
+- **Rule (v2 + blow-off gates, tuned against 2023-2026 data):** BUY when EMA20
+  closes above EMA55 on a closed 4H candle, **and** the close is above EMA200,
+  **and** the alerting bar's volume is ≥1.2× its 20-bar average, **and** the
+  cross still holds one bar later, **and** ATR(14) is ≤5% of price, **and** the
+  cross bar itself moved ≤15%. SELL is the mirror image and ships OFF — it
+  lost money in every window tested. Before/after:
+  `backtest/EMA_CROSS_REPORT.md` (§6b has the blow-off-gate study). Each gate
+  is separately configurable (EMA_CROSS_TREND_EMA, EMA_CROSS_VOL_MULT,
+  EMA_CROSS_CONFIRM_BARS, EMA_CROSS_ATR_MAX_PCT, EMA_CROSS_CROSS_RET_MAX,
+  EMA_CROSS_DIRECTION).
 - **Cadence:** every 4 hours at :10 UTC (5 minutes after the Supertrend pass,
   so position exits are never delayed by it).
 - **Signal-only:** no virtual position, no exchange order. Its exit is the

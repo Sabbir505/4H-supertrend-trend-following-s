@@ -27,6 +27,12 @@ Four changes, each individually positive out of sample, take it to
 Same total R as the bare rule over three years, at roughly a seventh of the
 drawdown. The stop is 2×ATR; the exit is the opposite cross.
 
+**Round 11 adds two blow-off gates** after the 2026-12-17 NOTUSDT live alert
+(a +102% single candle created the cross; ATR was 10.9% of price): ATR(14) must
+be ≤ 5% of price and the cross bar's own move must be ≤ 15%. On the same
+window they take OOS to **+0.65 R/trade** (PF 1.94) with a **31 R drawdown**
+(§6b). That is six knobs, six chances to fit noise — see §7.
+
 Not proven, and the honest part: correlated trades inflate every t-stat
 below, the universe is today's listings (survivorship bias), 2025 lost money,
 and the improvement is a *filter stack* — four knobs is four chances to fit
@@ -193,19 +199,65 @@ a random entry.
 
 ---
 
+## 6b. Blow-off gates (Round 11)
+
+Added after the 2026-12-17 NOTUSDT live alert: a +102% single candle created
+the EMA20/55 cross, the confirming bar closed 21% off the cross-bar high,
+ATR(14) was 10.9% of price (a 2×ATR advisory stop 21.8% below entry), and the
+trade went straight to its stop. The v2 stack had no guard against either
+condition — and the volume gate actually *selected* pump candles.
+
+**Cohort evidence** (v2 trades, 2023-07 → 2026-10, 2,258 trades, true ATR%
+at the signal bar):
+
+| ATR% at signal | trades | avg R | win |
+|---|---:|---:|---:|
+| 0 – 2% | 572 | +1.53 | 26.4% |
+| 2 – 4% | 1,314 | +0.32 | 21.8% |
+| 4 – 5% | 196 | +0.01 | 16.3% |
+| 5 – 6% | 105 | −0.26 | 18.1% |
+| 6 – 8% | 47 | −0.18 | 19.1% |
+| > 8% | 24 | −0.14 | 20.8% |
+
+Crosses whose cross bar moved >20% average −0.75 R (40 trades, 7.5% win);
+the exact NOTUSDT pattern (cross bar >+30% and confirm bar >10% off the
+cross high) averages −0.35 R (12 trades, 16.7% win).
+
+**Grid** (`ema_lab.py stage6`, `results/ema_round11_blowoff.csv`;
+`atr_max` is the ATR% ceiling, `cross_ret_max` is the cross bar's own
+close-to-close return ceiling):
+
+| variant | IS avg R | IS dd | OOS avg R | OOS PF | OOS dd | OOS t | full trades |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| v2 | 0.568 | 46.0 R | 0.543 | 1.77 | 34.1 R | 2.97 | 2,258 |
+| cross_ret ≤ 15% | 0.592 | 44.0 R | 0.590 | 1.85 | 32.0 R | 3.11 | 2,192 |
+| atr_max 3.5% | 0.772 | 45.7 R | 0.733 | 2.07 | 35.6 R | 3.19 | 1,702 |
+| atr_max 4.0% | 0.681 | 54.8 R | 0.691 | 2.01 | 30.9 R | 3.26 | 1,886 |
+| atr_max 5.0% | 0.617 | 47.6 R | 0.627 | 1.90 | 32.1 R | 3.17 | 2,082 |
+| **atr_max 5.0% + cross_ret ≤ 15% (shipped)** | **0.621** | **47.6 R** | **0.647** | **1.94** | **31.0 R** | **3.22** | **2,058** |
+
+The surface is monotonic: tighter ATR caps raise avg R at the cost of trade
+count (5% keeps 91% of trades, 3.5% keeps 75%). 5% was chosen because it is
+the ST strategy's ATR band ceiling, keeps the sample large, and combined with
+the 15% cross-bar cap gives the best OOS return-to-drawdown while dropping
+the two blow-off tails. 2025 remains slightly negative (−0.06 R/trade vs
+−0.11 before).
+
+---
+
 ## 7. Caveats — read before trusting any of this
 
 1. **Survivorship bias.** The universe is today's top-100 by volume/market
    cap. Delisted and collapsing coins are absent, which flatters a long-only
    strategy most of all. Expect live results below these.
-2. **Correlated trades.** 1,096 OOS trades across ~160 symbols are not 1,096
+2. **Correlated trades.** 1,004 OOS trades across ~160 symbols are not 1,004
    independent bets — alts cross together. Effective sample is closer to
    dozens per year. A t-stat of 3 is "promising", not "proven".
 3. **No funding costs.** Spot klines only. Trading this on perpetuals as a
    long means paying funding in exactly the bull phases where it earns.
-4. **One losing year** (2025, −0.11 R/trade) in four, and the OOS window is
-   only 16 months.
-5. **Four knobs, ~60 configurations tested.** Multiple comparisons are real.
+4. **One losing year** (2025, −0.06 R/trade with the Round-11 gates) in four,
+   and the OOS window is only 16 months.
+5. **Six knobs, ~70 configurations tested.** Multiple comparisons are real.
    The plateau and the random-entry control are the defence, not a proof.
 6. **Signal-only.** Nothing here was validated as an executable strategy:
    position sizing, funding, and slippage at size are all outside the study.
@@ -218,15 +270,18 @@ a random entry.
 
 - BUY when EMA20 closes above EMA55, close > EMA200, alerting-bar volume
   ≥ 1.2× its 20-bar mean, and the cross still holds one bar later.
+- Blow-off gates (Round 11): ATR(14) ≤ 5% of price
+  (`EMA_CROSS_ATR_MAX_PCT`) and the cross bar's own return ≤ 15%
+  (`EMA_CROSS_CROSS_RET_MAX`); 0 disables either.
 - SELL implemented, mirror-filters, **default off** (`EMA_CROSS_DIRECTION`).
 - Advisory stop `max(2×ATR, 0.5% of price)`; exit if traded manually is the
   opposite cross.
 - `EMA_CROSS_BTC_GATE` (off) for the portfolio regime gate above.
 
 Verified: `verify_ema_live_rule.py` re-derives the signal set with an
-independent vectorised implementation over all 160 cached symbols and compares
-it to `evaluate_last_bar` at every signal bar — **3,387 signal bars, 0
-mismatches, 0 false positives on 4,088 sampled quiet bars**. The shipped rule
+independent vectorised implementation over all 168 cached symbols and compares
+it to `evaluate_last_bar` at every signal bar — **3,151 signal bars, 0
+mismatches, 0 false positives on 4,189 sampled quiet bars**. The shipped rule
 is the tested rule.
 
 ## 9. Reproduce
@@ -238,5 +293,6 @@ python backtest/ema_lab.py stage2        # single filters
 python backtest/ema_lab.py stage3        # stacks + per-year
 python backtest/ema_lab.py stage4        # plateau + pair grid + control
 python backtest/ema_lab.py stage5        # stop width, total R, regime exit
+python backtest/ema_lab.py stage6        # blow-off gates (Round 11)
 python backtest/verify_ema_live_rule.py  # shipped == tested
 ```

@@ -20,13 +20,16 @@ import pandas as pd
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).parent))
 
 import ema_cross  # noqa: E402
+import indicators as ind  # noqa: E402
 from config import Config  # noqa: E402
 
 CACHE = Path(__file__).parent / "data_cache" / "4h"
 FAST, SLOW, TREND, ATR_P = 20, 55, 200, 14
 VOL_MULT, CONFIRM = 1.2, 1
+ATR_MAX_PCT, CROSS_RET_MAX = 5.0, 0.15
 
 
 def vectorised_signals(df: pd.DataFrame) -> pd.Series:
@@ -52,6 +55,12 @@ def vectorised_signals(df: pd.DataFrame) -> pd.Series:
     up &= (c > trend) & vol_ok
     dn &= (c < trend) & vol_ok
 
+    # Blow-off gates: ATR% ceiling on the alerting bar, cross-bar return cap.
+    atr_pct = ind.atr(df, ATR_P) / c * 100.0
+    cross_ret = (c / c.shift(1) - 1.0).shift(CONFIRM)
+    up &= (atr_pct <= ATR_MAX_PCT) & (cross_ret <= CROSS_RET_MAX)
+    dn &= (atr_pct <= ATR_MAX_PCT) & (cross_ret >= -CROSS_RET_MAX)
+
     out = pd.Series(0, index=df.index, dtype=int)
     out[up] = 1
     out[dn] = -1
@@ -63,6 +72,8 @@ def main():
     print(f"config: {cfg.ema_cross_fast}/{cfg.ema_cross_slow} "
           f"trend={cfg.ema_cross_trend_ema} vol={cfg.ema_cross_vol_mult} "
           f"confirm={cfg.ema_cross_confirm_bars} dir={cfg.ema_cross_direction} "
+          f"atr_max={cfg.ema_cross_atr_max_pct} "
+          f"cross_ret_max={cfg.ema_cross_cross_ret_max} "
           f"min_bars={cfg.ema_cross_min_bars}")
 
     agree = disagree = 0
@@ -91,7 +102,8 @@ def main():
         for i in sorted(set(int(x) for x in check)):
             state = ema_cross.evaluate_last_bar(
                 df.iloc[:i + 1], FAST, SLOW, ATR_P,
-                trend_period=TREND, vol_mult=VOL_MULT, confirm_bars=CONFIRM)
+                trend_period=TREND, vol_mult=VOL_MULT, confirm_bars=CONFIRM,
+                atr_max_pct=ATR_MAX_PCT, cross_ret_max=CROSS_RET_MAX)
             got = 0 if state is None else state['cross']
             want = int(sig.iloc[i])
             if want != 0:

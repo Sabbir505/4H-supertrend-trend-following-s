@@ -1,28 +1,36 @@
 """
 4H EMA cross strategy (EMA 20/55) — SIGNAL ONLY.
 
-Rule (v2, backtest-driven)
---------------------------
+Rule (v2 + blow-off gates, backtest-driven)
+-------------------------------------------
 BUY when the fast EMA (20) closes above the slow EMA (55) on a closed 4H
 candle, provided:
 
   1. the symbol's close is above its EMA200 trend filter (trend regime),
-  2. the confirming bar's volume is >= 1.2x its 20-bar average, and
-  3. the crossover still holds one bar later (the confirming bar).
+  2. the confirming bar's volume is >= 1.2x its 20-bar average,
+  3. the crossover still holds one bar later (the confirming bar),
+  4. ATR(14) is at most 5% of price (volatility cap), and
+  5. the cross bar itself did not move more than 15% (single-bar pump cap).
 
 SELL is the mirror image and is OFF by default: EMA-cross shorts lost money
 in every window tested (see the short stats in backtest/EMA_CROSS_REPORT.md).
 
-Research basis (backtest/ema_lab.py, 160 symbols, Jul-2023..Oct-2026, costs
+Research basis (backtest/ema_lab.py, 160+ symbols, Jul-2023..Oct-2026, costs
 0.16% round trip, signal on close / entry next open):
 
                         IS 2023-07..2025-06      OOS 2025-07..2026-10
     bare 20/55 cross    0.255 R/trade  DD 62 R   0.053 R/trade  DD 236 R
-    v2 (this file)      0.568 R/trade  DD 46 R   0.558 R/trade  DD  34 R
+    v2                  0.568 R/trade  DD 46 R   0.543 R/trade  DD  34 R
+    v2 + blow-off gates 0.621 R/trade  DD 48 R   0.647 R/trade  DD  31 R
 
 Same total R over the period with roughly a seventh of the drawdown. Without
-the trend filter, volume gate and confirmation bar the strategy is a coin
-flip that will eventually be uninvestable; those three are the whole edge.
+the trend filter, volume gate, confirmation bar and blow-off gates the
+strategy is a coin flip that will eventually be uninvestable. The blow-off
+gates were added after the 2026-12-17 NOTUSDT alert: a +102% single candle
+created the cross, the confirm bar closed 21% off the high, ATR was 10.9% of
+price (a 2xATR stop 21.8% away), and the trade went straight to its stop.
+In the 3-year cache, crosses with ATR% > 5 average -0.2 R (176 trades) and
+crosses where the cross bar moved > 20% average -0.75 R (40 trades).
 
 Why signal-only: the PositionTracker exit engine (Supertrend flip exit,
 chandelier ATR trail, 42-bar time stop) is the result of a separate 3-year
@@ -33,11 +41,12 @@ Opening a virtual position would silently apply the wrong exits (and
 computes). So this pass records and alerts; it never calls PositionTracker or
 the executor.
 
-Deliberately NOT applied: the ST entry filters (breadth gate, ATR% band,
-Sunday skip, quality tiers, BTC short gate). Those were fitted to Supertrend
-flip entries. Equivalent knobs were tested on this strategy directly and
-rejected on out-of-sample evidence — ADX>20 and RSI windows looked superb
-in-sample and lost money after 2025-07.
+Deliberately NOT applied: the ST entry filters (breadth gate, Sunday skip,
+quality tiers, BTC short gate). Those were fitted to Supertrend flip
+entries. Equivalent knobs were tested on this strategy directly and rejected
+on out-of-sample evidence — ADX>20 and RSI windows looked superb in-sample
+and lost money after 2025-07. The ATR% *upper* cap is the exception: it was
+tested on the v2 stack and improved both IS and OOS (see §6 of the report).
 """
 
 import logging
@@ -63,12 +72,20 @@ def compute_ema(close: pd.Series, period: int) -> pd.Series:
 
 def evaluate_last_bar(df: pd.DataFrame, fast_period: int, slow_period: int,
                       atr_period: int, trend_period: int = 0,
-                      vol_mult: float = 0.0, confirm_bars: int = 0) -> dict | None:
+                      vol_mult: float = 0.0, confirm_bars: int = 0,
+                      atr_max_pct: float = 0.0,
+                      cross_ret_max: float = 0.0) -> dict | None:
     """Cross state of the NEWEST closed candle, after the v2 gates.
 
     confirm_bars=0 reproduces the bare rule (cross on the newest bar).
     confirm_bars=1 requires the crossover to have happened one bar earlier
     and to still hold on the newest bar — the tested fakeout filter.
+
+    atr_max_pct > 0 rejects the signal when ATR(atr_period) / close exceeds
+    that percentage (volatility cap). cross_ret_max > 0 rejects a long when
+    the cross bar's own close-to-close return exceeds it (a short when it
+    falls below -cross_ret_max) — the single-bar pump blow-off guard. Both
+    are 0 (disabled) by default so older callers/tests stay unchanged.
 
     Returns a snapshot dict with `cross` in {1, -1, 0}, or None when the
     frame is too short or an indicator is still NaN. Pure function — no I/O,
@@ -139,6 +156,20 @@ def evaluate_last_bar(df: pd.DataFrame, fast_period: int, slow_period: int,
         if vol_ratio < vol_mult:
             cross = 0
 
+    # Blow-off gates (Round-11 study, EMA_CROSS_REPORT.md §6). Evaluated
+    # after the other gates so the snapshot always carries the features.
+    atr_pct_now = (atr_now / close_now * 100.0) if close_now else 0.0
+    prev_cross_close = float(close.iloc[j - 1])
+    cross_ret = (float(close.iloc[j]) / prev_cross_close - 1.0
+                 if prev_cross_close > 0 else 0.0)
+    if atr_max_pct > 0 and atr_pct_now > atr_max_pct:
+        cross = 0
+    if cross_ret_max > 0:
+        if cross == 1 and cross_ret > cross_ret_max:
+            cross = 0
+        elif cross == -1 and cross_ret < -cross_ret_max:
+            cross = 0
+
     return {
         'cross': cross,
         'close': close_now,
@@ -154,6 +185,8 @@ def evaluate_last_bar(df: pd.DataFrame, fast_period: int, slow_period: int,
         'ema_gap_pct': ((fast_now - slow_now) / slow_now * 100.0)
         if slow_now else 0.0,
         'atr': atr_now,
+        'atr_pct': atr_pct_now,
+        'cross_ret': cross_ret,
         'bar_open': df.index[i],
         'candle_time': (df['close_time'].iloc[i].isoformat()
                         if 'close_time' in df else None),
@@ -180,6 +213,8 @@ class EmaCrossScanner:
         self.trend = config.ema_cross_trend_ema
         self.vol_mult = config.ema_cross_vol_mult
         self.confirm_bars = config.ema_cross_confirm_bars
+        self.atr_max_pct = getattr(config, 'ema_cross_atr_max_pct', 0.0)
+        self.cross_ret_max = getattr(config, 'ema_cross_cross_ret_max', 0.0)
         self.direction = config.ema_cross_direction
         self.btc_gate = config.ema_cross_btc_gate
         # _v2: the rule changed materially, so old records must not dedupe
@@ -219,7 +254,9 @@ class EmaCrossScanner:
                                  self.config.ema_cross_atr_period,
                                  trend_period=self.trend,
                                  vol_mult=self.vol_mult,
-                                 confirm_bars=self.confirm_bars)
+                                 confirm_bars=self.confirm_bars,
+                                 atr_max_pct=self.atr_max_pct,
+                                 cross_ret_max=self.cross_ret_max)
 
     def _allowed(self, cross: int) -> bool:
         if cross == 1:
@@ -253,6 +290,7 @@ class EmaCrossScanner:
             'confirm_bars': self.confirm_bars,
             'atr': round(state['atr'], 8),
             'atr_pct': round(state['atr'] / entry * 100.0, 4),
+            'cross_ret': round(state.get('cross_ret', 0.0), 6),
             # Advisory only (nothing enforces it while signal-only) — the
             # 2xATR stop the study used, floored at EMA_CROSS_STOP_MIN_PCT.
             'initial_stop': round(entry - sign * stop_dist, 8),
