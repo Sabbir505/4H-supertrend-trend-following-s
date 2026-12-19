@@ -1,18 +1,30 @@
 "use client";
 
-import { Fragment, useState, useEffect, useCallback, useMemo } from "react";
-import { DashboardLayout } from "@/components/dashboard-layout";
-import { Badge } from "@/components/ui/badge";
-import { ChartModal } from "@/components/chart-modal";
-import { SignalCard } from "@/components/signal-card";
+import { Fragment, useEffect, useMemo, useState } from "react";
 import {
-  Table,
-  TableHeader,
-  TableBody,
-  TableRow,
-  TableHead,
-  TableCell,
-} from "@/components/ui/table";
+  Eye,
+  EyeOff,
+  Layers,
+  LayoutGrid,
+  Rows3,
+  TrendingDown,
+  TrendingUp,
+} from "lucide-react";
+import { ChartModal } from "@/components/chart-modal";
+import { GradeChip, SideChip, Tag } from "@/components/chips";
+import { DataControls } from "@/components/data-controls";
+import { DashboardLayout } from "@/components/dashboard-layout";
+import { PageHeader } from "@/components/page-header";
+import {
+  EmptyState,
+  ErrorState,
+  InlineNotice,
+  PageLoading,
+} from "@/components/page-states";
+import { Segmented } from "@/components/segmented";
+import { SortHead } from "@/components/sort-head";
+import { SignalCard } from "@/components/signal-card";
+import { Button } from "@/components/ui/button";
 import {
   Select,
   SelectContent,
@@ -21,49 +33,55 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  ArrowUpRight,
-  ArrowDownRight,
-  Activity,
-  RefreshCw,
-  Radio,
-  Clock,
-  Layers,
-  TrendingUp,
-  TrendingDown,
-  Eye,
-  EyeOff,
-  CalendarDays,
-  LayoutGrid,
-  Rows3,
-  Plus,
-} from "lucide-react";
-import {
-  getSignals,
-  getSignalStats,
-  getMonitoredSignals,
-  toggleMonitor,
-  Signal,
-  SignalStats,
-} from "@/lib/api";
-import { cn, formatPrice, formatTimestamp } from "@/lib/utils";
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { useNewSignalAlert } from "@/components/use-new-signal-alert";
+import {
+  getMonitoredSignals,
+  getSignalStats,
+  getSignals,
+  type Signal,
+  type SignalStats,
+} from "@/lib/api";
+import { usePolling } from "@/lib/use-polling";
+import { compareNumbers, useSortState } from "@/lib/use-sort";
+import { useWatchlist } from "@/lib/use-watchlist";
+import { cn, formatPrice, formatTime, formatTimestamp } from "@/lib/utils";
 
-const QUALITY_STYLES: Record<string, string> = {
-  A: "border-emerald-500/30 text-emerald-400 bg-emerald-500/5",
-  B: "border-sky-500/30 text-sky-400 bg-sky-500/5",
-  C: "border-amber-500/30 text-amber-400 bg-amber-500/5",
-  D: "border-red-500/30 text-red-400 bg-red-500/5",
-};
-
+const ROW_STEP = 100;
 const CHART_PAGE_SIZE = 48;
 
-function breadthClass(b: number): string {
-  if (b >= 0.5) return "text-emerald-400";
-  if (b >= 0.3) return "text-amber-400";
-  return "text-red-400";
-}
+type Direction = "all" | "BUY" | "SELL";
+type Interval = "all" | "4h" | "30m";
+type SortKey = "time" | "price" | "atr" | "breadth";
 
-// ─── Day grouping: a dedicated "Daily" (Today) section, then prior days ──────
+/** Ascending comparators; the sort direction is applied on top. */
+/** Options are declared up front: the trigger shows the label of the selected
+ *  item before the popup has ever mounted. */
+const DIRECTIONS: ReadonlyArray<{ value: Direction; label: string }> = [
+  { value: "all", label: "All directions" },
+  { value: "BUY", label: "Long only" },
+  { value: "SELL", label: "Short only" },
+];
+const INTERVALS: ReadonlyArray<{ value: Interval; label: string }> = [
+  { value: "all", label: "All intervals" },
+  { value: "4h", label: "4h" },
+  { value: "30m", label: "30m" },
+];
+
+const COMPARE: Record<SortKey, (a: Signal, b: Signal) => number> = {
+  time: (a, b) => new Date(a.detected_at).getTime() - new Date(b.detected_at).getTime(),
+  price: (a, b) => a.price - b.price,
+  atr: (a, b) => a.atr_pct - b.atr_pct,
+  breadth: (a, b) => compareNumbers(a.breadth, b.breadth),
+};
+
+// ─── Day grouping: a dedicated "Today" section, then prior days ─────────────
 
 interface DayGroup {
   key: string; // local YYYY-MM-DD
@@ -92,43 +110,31 @@ function dayLabel(key: string, todayKey: string, yesterdayKey: string): string {
 }
 
 function buildDayGroups(signals: Signal[]): DayGroup[] {
-  if (signals.length === 0) return [];
-
   const now = new Date();
   const todayKey = localDayKey(now);
   const yesterdayKey = localDayKey(new Date(now.getTime() - 86400000));
 
   const map = new Map<string, DayGroup>();
+  // Today's section is always present, even when no signal has landed yet.
+  map.set(todayKey, {
+    key: todayKey,
+    label: "Today",
+    isToday: true,
+    signals: [],
+    buys: 0,
+    sells: 0,
+  });
   for (const sig of signals) {
     const dt = new Date(sig.detected_at);
-    const key = isNaN(dt.getTime()) ? todayKey : localDayKey(dt);
+    const key = Number.isNaN(dt.getTime()) ? todayKey : localDayKey(dt);
     let group = map.get(key);
     if (!group) {
-      group = {
-        key,
-        label: "",
-        isToday: key === todayKey,
-        signals: [],
-        buys: 0,
-        sells: 0,
-      };
+      group = { key, label: "", isToday: false, signals: [], buys: 0, sells: 0 };
       map.set(key, group);
     }
     group.signals.push(sig);
     if (sig.direction === "BUY") group.buys++;
     else group.sells++;
-  }
-
-  // The Daily section is always present, even when no signal has landed yet.
-  if (!map.has(todayKey)) {
-    map.set(todayKey, {
-      key: todayKey,
-      label: "Today",
-      isToday: true,
-      signals: [],
-      buys: 0,
-      sells: 0,
-    });
   }
 
   const groups = Array.from(map.values()).sort((a, b) =>
@@ -138,512 +144,371 @@ function buildDayGroups(signals: Signal[]): DayGroup[] {
   return groups;
 }
 
-function SignalRow({
-  sig,
-  monitored,
-  onToggle,
-  onOpen,
-}: {
-  sig: Signal;
-  monitored: boolean;
-  onToggle: (id: string) => void;
-  onOpen: (sig: Signal) => void;
-}) {
-  const isBuy = sig.direction === "BUY";
+function MiniStat({ value, label, tone }: { value: number; label: string; tone?: string }) {
   return (
-    <TableRow
-      className="cursor-pointer"
-      onClick={() => onOpen(sig)}
-    >
-      <TableCell>
-        <button
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggle(sig.id);
-          }}
-          title={monitored ? "Unmonitor" : "Monitor"}
-          className={`p-1.5 rounded-md transition-colors ${
-            monitored
-              ? "text-[#d9a441] bg-[#d9a441]/10"
-              : "text-muted-foreground/40 hover:text-foreground hover:bg-white/5"
-          }`}
-        >
-          {monitored ? (
-            <Eye className="w-4 h-4" />
-          ) : (
-            <EyeOff className="w-4 h-4" />
-          )}
-        </button>
-      </TableCell>
-      <TableCell className="text-muted-foreground">
-        <span className="flex items-center gap-1.5">
-          <Clock className="w-3 h-3 shrink-0 opacity-60" />
-          {formatTimestamp(sig.detected_at)}
-        </span>
-      </TableCell>
-      <TableCell className="font-semibold text-foreground">
-        {sig.symbol}
-      </TableCell>
-      <TableCell>
-        <Badge
-          variant="outline"
-          className={`text-[10px] font-bold ${
-            isBuy
-              ? "border-emerald-500/30 text-emerald-400 bg-emerald-500/5"
-              : "border-red-500/30 text-red-400 bg-red-500/5"
-          }`}
-        >
-          {isBuy ? (
-            <ArrowUpRight className="w-3 h-3" />
-          ) : (
-            <ArrowDownRight className="w-3 h-3" />
-          )}
-          {sig.direction}
-        </Badge>
-      </TableCell>
-      <TableCell className="text-right font-mono">
-        {formatPrice(sig.price)}
-      </TableCell>
-      <TableCell className="text-right font-mono text-muted-foreground">
-        {sig.atr_pct.toFixed(2)}%
-      </TableCell>
-      <TableCell className="text-right font-mono text-red-400/80">
-        {sig.initial_stop != null
-          ? formatPrice(sig.initial_stop)
-          : sig.sl != null
-            ? formatPrice(sig.sl)
-            : "—"}
-      </TableCell>
-      <TableCell
-        className={`text-right font-mono ${
-          sig.breadth != null
-            ? breadthClass(sig.breadth)
-            : "text-muted-foreground"
-        }`}
-      >
-        {sig.breadth != null ? `${(sig.breadth * 100).toFixed(0)}%` : "—"}
-      </TableCell>
-      <TableCell>
-        {sig.risk_level ? (
-          <Badge
-            variant="outline"
-            className="text-[10px] border-white/10 text-muted-foreground"
-          >
-            {sig.risk_level}
-          </Badge>
-        ) : (
-          "—"
-        )}
-      </TableCell>
-      <TableCell>
-        {sig.quality ? (
-          <Badge
-            variant="outline"
-            className={`text-[10px] font-bold ${
-              QUALITY_STYLES[sig.quality] ??
-              "border-white/10 text-muted-foreground"
-            }`}
-            title={sig.quality_reason ?? undefined}
-          >
-            {sig.quality}
-          </Badge>
-        ) : (
-          "—"
-        )}
-      </TableCell>
-      <TableCell className="text-muted-foreground">
-        <span className="flex items-center gap-1.5">
-          {sig.source === "both" ? (
-            <Layers className="w-3 h-3 shrink-0 opacity-60" />
-          ) : sig.source === "marketcap" ? (
-            <TrendingUp className="w-3 h-3 shrink-0 opacity-60" />
-          ) : (
-            <TrendingDown className="w-3 h-3 shrink-0 opacity-60" />
-          )}
-          {sig.source}
-          {sig.interval ? ` · ${sig.interval.toUpperCase()}` : ""}
-        </span>
-      </TableCell>
-    </TableRow>
+    <div className="px-3 py-2">
+      <p className={cn("font-mono text-sm leading-none font-medium", tone ?? "text-foreground")}>
+        {value.toLocaleString()}
+      </p>
+      <p className="label mt-1">{label}</p>
+    </div>
   );
 }
 
 export default function SignalsPage() {
-  const [signals, setSignals] = useState<Signal[]>([]);
-  const [stats, setStats] = useState<SignalStats | null>(null);
-  const [monitoredIds, setMonitoredIds] = useState<Set<string>>(new Set());
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [dirFilter, setDirFilter] = useState<"all" | "BUY" | "SELL">("all");
-  const [tfFilter, setTfFilter] = useState<"all" | "4h" | "30m">("all");
-  const [view, setView] = useState<"charts" | "table">("table");
+  const [dirFilter, setDirFilter] = useState<Direction>("all");
+  const [tfFilter, setTfFilter] = useState<Interval>("all");
+  const [view, setView] = useState<"table" | "charts">("table");
+  const [rowLimit, setRowLimit] = useState(ROW_STEP);
   const [chartLimit, setChartLimit] = useState(CHART_PAGE_SIZE);
   const [openSignal, setOpenSignal] = useState<Signal | null>(null);
+  const { sort, toggle: toggleSort, sorted } = useSortState<SortKey>({ key: "time", dir: "desc" });
 
-  const fetchData = useCallback(async () => {
-    try {
-      const [data, st, mon] = await Promise.all([
-        getSignals({
-          interval: tfFilter === "all" ? undefined : tfFilter,
-          direction: dirFilter === "all" ? undefined : dirFilter,
-          limit: 1000,
-        }),
-        getSignalStats().catch(() => null),
-        getMonitoredSignals().catch(() => [] as Signal[]),
-      ]);
-      setSignals(data);
-      setStats(st);
-      setMonitoredIds(new Set(mon.map((s) => s.id)));
-      setError(null);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to fetch signals"
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [dirFilter, tfFilter]);
+  const { data, error, loading, refreshing, updatedAt, reload } = usePolling(async () => {
+    const [signals, stats, monitored] = await Promise.all([
+      getSignals({
+        interval: tfFilter === "all" ? undefined : tfFilter,
+        direction: dirFilter === "all" ? undefined : dirFilter,
+        limit: 1000,
+      }),
+      getSignalStats().catch(() => null),
+      getMonitoredSignals().catch(() => [] as Signal[]),
+    ]);
+    return { signals, stats, monitored: monitored.map((s) => s.id) };
+  }, { enabled: autoRefresh });
 
+  // Filters live in the fetcher's closure: a change re-queries immediately.
   useEffect(() => {
-    fetchData();
-    if (!autoRefresh) return;
-    const interval = setInterval(fetchData, 30000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, fetchData]);
+    void reload();
+  }, [dirFilter, tfFilter, reload]);
 
-  const handleToggleMonitor = async (id: string) => {
-    try {
-      const res = await toggleMonitor(id);
-      setMonitoredIds((prev) => {
-        const next = new Set(prev);
-        if (res.monitored) next.add(id);
-        else next.delete(id);
-        return next;
-      });
-    } catch {
-      // backend unreachable — leave state unchanged
-    }
-  };
+  const watched = useWatchlist(data?.monitored);
+  const signals = useMemo(() => data?.signals ?? [], [data]);
+  const stats: SignalStats | null = data?.stats ?? null;
 
   // Ring when a brand-new signal lands at the top of the polled list.
   useNewSignalAlert(signals, autoRefresh);
 
-  const groups = useMemo(() => buildDayGroups(signals), [signals]);
+  const groups = useMemo(() => {
+    const visible = signals.slice(0, rowLimit);
+    return buildDayGroups(visible).map((g) => ({
+      ...g,
+      signals: sorted(g.signals, COMPARE[sort.key]),
+    }));
+  }, [signals, rowLimit, sort.key, sorted]);
+
+  const filtered = dirFilter !== "all" || tfFilter !== "all";
 
   if (loading) {
     return (
       <DashboardLayout>
-        <div className="space-y-6 animate-pulse">
-          <div className="h-9 w-64 bg-white/5 rounded-xl" />
-          <div className="glass rounded-2xl h-64" />
-        </div>
+        <PageLoading title="signals" layout="table" />
       </DashboardLayout>
     );
   }
 
-  if (error) {
+  if (!data) {
     return (
       <DashboardLayout>
-        <div className="flex items-center justify-center min-h-[60vh]">
-          <div className="glass rounded-2xl p-8 text-center max-w-sm">
-            <div className="w-12 h-12 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center mx-auto mb-4">
-              <Activity className="w-5 h-5 text-red-400" />
-            </div>
-            <h3 className="text-foreground font-semibold mb-1">
-              Connection Error
-            </h3>
-            <p className="text-sm text-muted-foreground">{error}</p>
-          </div>
-        </div>
+        <ErrorState message={error} onRetry={() => void reload()} />
       </DashboardLayout>
     );
   }
+
+  const onToggleMonitor = (sig: Signal) => void watched.setWatched(sig.id, !watched.has(sig.id));
 
   return (
     <DashboardLayout>
       <div className="space-y-6">
-        {/* Page header + signal stats */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 animate-fade-in-up">
-          <div>
-            <h1 className="text-2xl font-bold text-foreground">Signals</h1>
-            <p className="text-sm text-muted-foreground mt-1">
-              Every detection caught by the scanners, grouped by day — newest
-              first
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            {stats && (
-              <div className="glass rounded-xl px-4 py-2.5 flex items-center gap-4">
-                <div className="text-right">
-                  <p className="font-mono text-sm font-bold text-foreground">
-                    {stats.total_signals}
-                  </p>
-                  <p className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">
-                    Total
-                  </p>
+        <PageHeader
+          title="Signals"
+          description="Every detection from the scanners, newest first. Open a row to see the trade on its chart."
+          actions={
+            <>
+              {stats && (
+                <div className="flex items-center divide-x divide-border rounded-lg border border-border bg-card">
+                  <MiniStat value={stats.total_signals} label="Total" />
+                  <MiniStat value={stats.signals_24h} label="Last 24h" tone="text-primary" />
+                  <MiniStat value={stats.buy_count} label="Long" tone="text-profit" />
+                  <MiniStat value={stats.sell_count} label="Short" tone="text-loss" />
                 </div>
-                <div className="w-px h-9 bg-white/10" />
-                <div className="text-right">
-                  <p className="font-mono text-sm font-bold text-[#d9a441]">
-                    {stats.signals_24h}
-                  </p>
-                  <p className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">
-                    Last 24h
-                  </p>
-                </div>
-                <div className="w-px h-9 bg-white/10" />
-                <div className="text-right">
-                  <p className="font-mono text-sm font-bold text-emerald-400">
-                    {stats.buy_count}
-                  </p>
-                  <p className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">
-                    Buys
-                  </p>
-                </div>
-                <div className="w-px h-9 bg-white/10" />
-                <div className="text-right">
-                  <p className="font-mono text-sm font-bold text-red-400">
-                    {stats.sell_count}
-                  </p>
-                  <p className="text-[10px] uppercase tracking-wider font-semibold text-muted-foreground">
-                    Sells
-                  </p>
-                </div>
-              </div>
-            )}
-            <button
-              onClick={() => setAutoRefresh(!autoRefresh)}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg glass text-xs"
-            >
-              <div
-                className={`w-1.5 h-1.5 rounded-full transition-colors ${
-                  autoRefresh
-                    ? "bg-emerald-400 animate-pulse"
-                    : "bg-muted-foreground"
-                }`}
+              )}
+              <DataControls
+                live={autoRefresh}
+                onLiveChange={setAutoRefresh}
+                onRefresh={() => void reload()}
+                refreshing={refreshing}
+                updatedAt={updatedAt}
               />
-              <span className="text-muted-foreground">
-                {autoRefresh ? "Live" : "Paused"}
-              </span>
-            </button>
-            <button
-              onClick={fetchData}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg glass hover:bg-white/[0.08] transition-all text-xs text-muted-foreground hover:text-foreground"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Refresh
-            </button>
-          </div>
-        </div>
+            </>
+          }
+        />
 
-        {/* Filters */}
-        <div className="flex flex-wrap items-center gap-3 animate-fade-in-up">
+        {error && (
+          <InlineNotice tone="error">
+            Refresh failed ({error}). The list below is from the last successful load.
+          </InlineNotice>
+        )}
+        {watched.error && <InlineNotice tone="error">{watched.error}</InlineNotice>}
+
+        <div className="flex flex-wrap items-center gap-2">
           <Select
+            items={DIRECTIONS}
             value={dirFilter}
-            onValueChange={(v) => setDirFilter(v as "all" | "BUY" | "SELL")}
+            onValueChange={(v) => setDirFilter(v as Direction)}
           >
-            <SelectTrigger className="w-[150px]">
-              <SelectValue placeholder="Direction" />
+            <SelectTrigger aria-label="Direction" className="w-36">
+              <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All directions</SelectItem>
-              <SelectItem value="BUY">BUY only</SelectItem>
-              <SelectItem value="SELL">SELL only</SelectItem>
+              {DIRECTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
           <Select
+            items={INTERVALS}
             value={tfFilter}
-            onValueChange={(v) => setTfFilter(v as "all" | "4h" | "30m")}
+            onValueChange={(v) => setTfFilter(v as Interval)}
           >
-            <SelectTrigger className="w-[130px]">
-              <SelectValue placeholder="Interval" />
+            <SelectTrigger aria-label="Interval" className="w-28">
+              <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All intervals</SelectItem>
-              <SelectItem value="4h">4h</SelectItem>
-              <SelectItem value="30m">30m</SelectItem>
+              {INTERVALS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
-          <Badge
-            variant="outline"
-            className="text-[10px] border-white/10 text-muted-foreground"
-          >
-            {signals.length} signal{signals.length === 1 ? "" : "s"}
-            {dirFilter !== "all" || tfFilter !== "all" ? " (filtered)" : ""}
-          </Badge>
-
-          <div className="ml-auto flex items-center gap-1 rounded-lg glass p-1">
-            <button
-              onClick={() => setView("charts")}
-              title="Chart grid"
-              aria-label="Chart grid"
-              className={cn(
-                "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] transition-colors",
-                view === "charts"
-                  ? "bg-[#d9a441]/15 text-[#d9a441]"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <LayoutGrid className="w-3.5 h-3.5" />
-              Charts
-            </button>
-            <button
-              onClick={() => setView("table")}
-              title="Signal table"
-              aria-label="Signal table"
-              className={cn(
-                "flex items-center gap-1.5 rounded-md px-2.5 py-1 text-[11px] transition-colors",
-                view === "table"
-                  ? "bg-[#d9a441]/15 text-[#d9a441]"
-                  : "text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Rows3 className="w-3.5 h-3.5" />
-              Table
-            </button>
-          </div>
+          <span className="text-[13px] text-muted-foreground">
+            {signals.length.toLocaleString()} signal{signals.length === 1 ? "" : "s"}
+            {filtered && " match the filters"}
+          </span>
+          <Segmented
+            label="View as"
+            value={view}
+            onChange={setView}
+            className="ml-auto"
+            options={[
+              { value: "table", label: "Table", icon: <Rows3 className="size-3.5" /> },
+              { value: "charts", label: "Charts", icon: <LayoutGrid className="size-3.5" /> },
+            ]}
+          />
         </div>
 
-        {/* Signals — chart grid by default, dense table on request */}
         {signals.length === 0 ? (
-          <div className="glass rounded-2xl">
-            <div className="flex flex-col items-center justify-center h-52 text-muted-foreground">
-              <Radio className="w-8 h-8 mb-2 opacity-30" />
-              <p className="text-sm">
-                {dirFilter !== "all" || tfFilter !== "all"
-                  ? "No signals match the current filters"
-                  : "No signals caught yet"}
-              </p>
-            </div>
-          </div>
+          <EmptyState
+            title={filtered ? "No signals match these filters" : "No signals yet"}
+            hint={
+              filtered
+                ? "Widen the direction or interval filter to see more."
+                : "Signals land here the moment a scanner fires."
+            }
+          />
         ) : view === "charts" ? (
           <div className="space-y-4">
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2 xl:grid-cols-3 animate-fade-in-up">
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2 2xl:grid-cols-3">
               {signals.slice(0, chartLimit).map((sig) => (
                 <SignalCard
                   key={sig.id}
                   signal={sig}
-                  monitored={monitoredIds.has(sig.id)}
+                  monitored={watched.has(sig.id)}
                   onOpen={setOpenSignal}
-                  onToggleMonitor={(s) => handleToggleMonitor(s.id)}
+                  onToggleMonitor={onToggleMonitor}
                 />
               ))}
             </div>
             {chartLimit < signals.length && (
-              <div className="flex items-center justify-center gap-3 pt-2">
-                <span className="text-[11px] text-muted-foreground">
-                  Showing {Math.min(chartLimit, signals.length)} of{" "}
-                  {signals.length} signals
+              <div className="flex items-center justify-center gap-3">
+                <span className="text-[13px] text-muted-foreground">
+                  Showing {chartLimit} of {signals.length}
                 </span>
-                <button
-                  onClick={() =>
-                    setChartLimit((n) => n + CHART_PAGE_SIZE)
-                  }
-                  className="inline-flex items-center gap-1.5 rounded-lg glass px-3 py-1.5 text-[11px] text-muted-foreground transition-colors hover:bg-white/[0.08] hover:text-foreground"
+                <Button
+                  variant="outline"
+                  onClick={() => setChartLimit((n) => n + CHART_PAGE_SIZE)}
+                  className="h-8 text-[13px] font-normal"
                 >
-                  <Plus className="w-3.5 h-3.5" />
                   Load more
-                </button>
+                </Button>
               </div>
             )}
           </div>
         ) : (
-          <div className="glass rounded-2xl overflow-hidden animate-fade-in-up">
+          <div className="panel overflow-hidden rounded-2xl">
             <Table>
               <TableHeader>
-                <TableRow>
-                  <TableHead>Watch</TableHead>
-                  <TableHead>Detected</TableHead>
-                  <TableHead>Symbol</TableHead>
-                  <TableHead>Dir</TableHead>
-                  <TableHead className="text-right">Price</TableHead>
-                  <TableHead className="text-right">ATR %</TableHead>
-                  <TableHead className="text-right">Stop</TableHead>
-                  <TableHead className="text-right">Breadth</TableHead>
-                  <TableHead>Risk</TableHead>
-                  <TableHead>Quality</TableHead>
-                  <TableHead>Source</TableHead>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="w-10">
+                    <span className="sr-only">Watched</span>
+                  </TableHead>
+                  <SortHead label="Detected" sortKey="time" activeKey={sort.key} dir={sort.dir} onSort={toggleSort} />
+                  <TableHead>Market</TableHead>
+                  <TableHead>Side</TableHead>
+                  <SortHead label="Price" sortKey="price" activeKey={sort.key} dir={sort.dir} onSort={toggleSort} align="right" />
+                  <TableHead className="hidden text-right sm:table-cell">Stop</TableHead>
+                  <SortHead label="ATR" sortKey="atr" activeKey={sort.key} dir={sort.dir} onSort={toggleSort} align="right" />
+                  <SortHead
+                    label="Breadth"
+                    sortKey="breadth"
+                    activeKey={sort.key}
+                    dir={sort.dir}
+                    onSort={toggleSort}
+                    align="right"
+                    className="hidden md:table-cell"
+                  />
+                  <TableHead className="hidden md:table-cell">Quality</TableHead>
+                  <TableHead className="hidden lg:table-cell">Risk</TableHead>
+                  <TableHead className="hidden md:table-cell">Source</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
                 {groups.map((group) => (
                   <Fragment key={group.key}>
-                    {/* Day divider / section header */}
                     <TableRow className="hover:bg-transparent">
-                      <TableCell colSpan={11} className="p-0">
-                        <div
-                          className={cn(
-                            "flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-2.5",
-                            group.isToday ? "bg-[#d9a441]/5" : "bg-white/[0.02]"
-                          )}
-                        >
-                          <div className="flex items-center gap-2">
-                            <CalendarDays
-                              className={cn(
-                                "w-3.5 h-3.5",
-                                group.isToday
-                                  ? "text-[#d9a441]"
-                                  : "text-muted-foreground/70"
-                              )}
-                            />
-                            <span
-                              className={cn(
-                                "text-sm font-semibold",
-                                group.isToday
-                                  ? "text-[#d9a441]"
-                                  : "text-foreground/90"
-                              )}
-                            >
-                              {group.label}
-                            </span>
-                            {group.isToday && (
-                              <span className="text-[10px] uppercase tracking-wider font-semibold px-1.5 py-0.5 rounded-full border border-[#d9a441]/30 text-[#d9a441] bg-[#d9a441]/5">
-                                Daily
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-3 text-[11px]">
-                            <span className="text-muted-foreground">
-                              {group.signals.length} signal
-                              {group.signals.length === 1 ? "" : "s"}
-                            </span>
-                            <span className="text-emerald-400/80">
-                              {group.buys} buy{group.buys === 1 ? "" : "s"}
-                            </span>
-                            <span className="text-red-400/80">
-                              {group.sells} sell
-                              {group.sells === 1 ? "" : "s"}
-                            </span>
-                          </div>
+                      <TableCell colSpan={11} className="bg-muted/60 px-4 py-2">
+                        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                          <span className={cn("text-[13px] font-medium", group.isToday ? "text-primary" : "text-foreground")}>
+                            {group.label}
+                          </span>
+                          <span className="text-xs text-muted-foreground">
+                            {group.signals.length} signal{group.signals.length === 1 ? "" : "s"}
+                            <span className="text-profit"> · {group.buys} long</span>
+                            <span className="text-loss"> · {group.sells} short</span>
+                          </span>
                         </div>
                       </TableCell>
                     </TableRow>
 
                     {group.signals.length === 0 ? (
                       <TableRow className="hover:bg-transparent">
-                        <TableCell
-                          colSpan={11}
-                          className="py-6 text-center text-sm text-muted-foreground"
-                        >
-                          No signals yet today — the next scan lands here.
+                        <TableCell colSpan={11} className="py-6 text-center text-[13px] text-muted-foreground">
+                          Nothing yet today. The next scan lands here.
                         </TableCell>
                       </TableRow>
                     ) : (
-                      group.signals.map((sig) => (
-                        <SignalRow
-                          key={sig.id}
-                          sig={sig}
-                          monitored={monitoredIds.has(sig.id)}
-                          onToggle={handleToggleMonitor}
-                          onOpen={setOpenSignal}
-                        />
-                      ))
+                      group.signals.map((sig) => {
+                        const watching = watched.has(sig.id);
+                        return (
+                          <TableRow
+                            key={sig.id}
+                            className="cursor-pointer"
+                            onClick={() => setOpenSignal(sig)}
+                          >
+                            <TableCell>
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  void watched.setWatched(sig.id, !watching);
+                                }}
+                                aria-pressed={watching}
+                                aria-label={watching ? `Stop watching ${sig.symbol}` : `Watch ${sig.symbol}`}
+                                title={watching ? "Stop watching" : "Watch"}
+                                className={cn(
+                                  "flex size-7 items-center justify-center rounded-md transition-colors ease-soft",
+                                  watching
+                                    ? "bg-primary/10 text-primary"
+                                    : "text-muted-foreground/60 hover:bg-accent hover:text-foreground"
+                                )}
+                              >
+                                {watching ? <Eye className="size-4" /> : <EyeOff className="size-4" />}
+                              </button>
+                            </TableCell>
+                            <TableCell className="font-mono text-muted-foreground" title={formatTimestamp(sig.detected_at)}>
+                              {formatTime(sig.detected_at)}
+                            </TableCell>
+                            <TableCell>
+                              <button
+                                type="button"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setOpenSignal(sig);
+                                }}
+                                className="rounded font-medium text-foreground transition-colors ease-soft hover:text-primary"
+                              >
+                                {sig.symbol}
+                              </button>
+                            </TableCell>
+                            <TableCell>
+                              <SideChip side={sig.direction === "BUY" ? "BUY" : "SELL"} />
+                            </TableCell>
+                            <TableCell className="text-right font-mono">{formatPrice(sig.price)}</TableCell>
+                            <TableCell className="hidden text-right font-mono text-muted-foreground sm:table-cell">
+                              {formatPrice(sig.initial_stop ?? sig.sl ?? NaN)}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-muted-foreground">
+                              {sig.atr_pct.toFixed(2)}%
+                            </TableCell>
+                            <TableCell className="hidden text-right font-mono md:table-cell">
+                              {sig.breadth != null ? (
+                                <span
+                                  className={cn(
+                                    "inline-flex min-w-9 justify-end", // a dash and a value occupy the same room
+                                    sig.breadth >= 0.5 ? "text-profit" : sig.breadth >= 0.3 ? "text-grade-c" : "text-loss"
+                                  )}
+                                >
+                                  {(sig.breadth * 100).toFixed(0)}%
+                                </span>
+                              ) : (
+                                "—"
+                              )}
+                            </TableCell>
+                            <TableCell className="hidden md:table-cell">
+                              {sig.quality ? <GradeChip grade={sig.quality} reason={sig.quality_reason} /> : "—"}
+                            </TableCell>
+                            <TableCell className="hidden lg:table-cell">
+                              {sig.risk_level ? <Tag>{sig.risk_level}</Tag> : "—"}
+                            </TableCell>
+                            <TableCell className="hidden text-muted-foreground md:table-cell">
+                              <span className="flex items-center gap-1.5">
+                                {sig.source === "both" ? (
+                                  <Layers className="size-3.5 opacity-70" />
+                                ) : sig.source === "marketcap" ? (
+                                  <TrendingUp className="size-3.5 opacity-70" />
+                                ) : (
+                                  <TrendingDown className="size-3.5 opacity-70" />
+                                )}
+                                {sig.source}
+                                {sig.interval ? ` · ${sig.interval.toUpperCase()}` : ""}
+                              </span>
+                            </TableCell>
+                          </TableRow>
+                        );
+                      })
                     )}
                   </Fragment>
                 ))}
               </TableBody>
             </Table>
+
+            {signals.length > rowLimit && (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-4 py-3">
+                <span className="text-[13px] text-muted-foreground">
+                  Showing the newest {rowLimit} of {signals.length}
+                </span>
+                <div className="flex gap-2">
+                  <Button
+                    variant="outline"
+                    onClick={() => setRowLimit((n) => n + ROW_STEP)}
+                    className="h-8 text-[13px] font-normal"
+                  >
+                    Show {Math.min(ROW_STEP, signals.length - rowLimit)} more
+                  </Button>
+                  <Button
+                    variant="outline"
+                    onClick={() => setRowLimit(signals.length)}
+                    className="h-8 text-[13px] font-normal"
+                  >
+                    Show all
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -652,8 +517,8 @@ export default function SignalsPage() {
         <ChartModal
           signal={openSignal}
           onClose={() => setOpenSignal(null)}
-          monitored={monitoredIds.has(openSignal.id)}
-          onToggleMonitor={(s) => handleToggleMonitor(s.id)}
+          monitored={watched.has(openSignal.id)}
+          onToggleMonitor={onToggleMonitor}
         />
       )}
     </DashboardLayout>

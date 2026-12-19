@@ -1,39 +1,55 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { DashboardLayout } from "@/components/dashboard-layout";
-import { ChartWorkspace } from "@/components/chart-workspace";
-import type { ChartHandle } from "@/components/trading-chart";
+import Link from "next/link";
+import { Popover } from "@base-ui/react/popover";
 import {
-  Activity,
   ArrowDownRight,
   ArrowUpRight,
+  Check,
   Columns2,
-  RefreshCw,
-  Rows2,
-  Eye,
   LayoutGrid,
+  Rows2,
   Square,
   X,
 } from "lucide-react";
-import {
-      getMonitoredSignals,
-      toggleMonitor,
-      Signal,
-    } from "@/lib/api";
-    import { cn } from "@/lib/utils";
-    import { useNewSignalAlert } from "@/components/use-new-signal-alert";
+import { ChartWorkspace } from "@/components/chart-workspace";
+import { DataControls } from "@/components/data-controls";
+import { BleedLayout } from "@/components/dashboard-layout";
+import { EmptyState, ErrorState, InlineNotice, PageLoading } from "@/components/page-states";
+import { Button } from "@/components/ui/button";
+import type { ChartHandle } from "@/components/trading-chart";
+import { useNewSignalAlert } from "@/components/use-new-signal-alert";
+import { getMonitoredSignals, type Signal } from "@/lib/api";
+import { usePolling } from "@/lib/use-polling";
+import { useWatchlist } from "@/lib/use-watchlist";
+import { cn } from "@/lib/utils";
 
 const QUALITY_DOTS: Record<string, string> = {
-  A: "bg-emerald-400",
-  B: "bg-sky-400",
-  C: "bg-amber-400",
-  D: "bg-red-400",
+  A: "bg-profit",
+  B: "bg-grade-b",
+  C: "bg-grade-c",
+  D: "bg-loss",
 };
 
 type Layout = "1" | "2h" | "2v" | "4";
 
 const SLOT_COUNT: Record<Layout, number> = { "1": 1, "2h": 2, "2v": 2, "4": 4 };
+
+const LAYOUTS: ReadonlyArray<{ value: Layout; label: string; icon: typeof Square }> = [
+  { value: "1", label: "Single chart", icon: Square },
+  { value: "2h", label: "2 columns", icon: Columns2 },
+  { value: "2v", label: "2 rows", icon: Rows2 },
+  { value: "4", label: "2 × 2 grid", icon: LayoutGrid },
+];
+
+/** Multi-chart grids only split once there is room for two usable charts. */
+const GRID: Record<Layout, string> = {
+  "1": "grid-cols-1 grid-rows-1",
+  "2h": "grid-cols-1 grid-rows-1 sm:grid-cols-2 sm:grid-rows-1",
+  "2v": "grid-cols-1 sm:grid-rows-2",
+  "4": "grid-cols-1 sm:grid-cols-2 sm:grid-rows-2",
+};
 
 const LAYOUT_KEY = "tradeedge.monitor.layout.v1";
 
@@ -62,9 +78,6 @@ function loadStoredLayout(): StoredLayout | null {
 }
 
 export default function MonitorPage() {
-  const [signals, setSignals] = useState<Signal[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [activeId, setActiveId] = useState<string | null>(null);
   /** Replay head per slot — survives chart remounts (scanner id churn). */
@@ -86,28 +99,34 @@ export default function MonitorPage() {
   const [layout, setLayout] = useState<Layout>("1");
   const [extraIds, setExtraIds] = useState<Array<string | null>>([null, null, null]);
   const [focusedSlot, setFocusedSlot] = useState(0);
-  const [openLayout, setOpenLayout] = useState(false);
+
+  const { data, error, loading, refreshing, updatedAt, reload } = usePolling(async () => {
+    const monitored = await getMonitoredSignals();
+    return { signals: monitored, monitored: monitored.map((s) => s.id) };
+  }, { enabled: autoRefresh });
+  const { error: watchError, setWatched } = useWatchlist(data?.monitored);
 
   // Restore the last session's layout once, then persist every change.
+  // localStorage is client-only, so the restore has to follow hydration.
+  const [restored, setRestored] = useState(false);
   useEffect(() => {
-    layoutPersistGate.current = true;
-    const stored = loadStoredLayout();
-    if (stored) {
-      setLayout(stored.layout);
-      setExtraIds(
-        stored.extraIds.slice(0, 3).concat([null, null, null]).slice(0, 3)
-      );
-    }
+    const restore = () => {
+      const stored = loadStoredLayout();
+      if (stored) {
+        setLayout(stored.layout);
+        setExtraIds(
+          stored.extraIds.slice(0, 3).concat([null, null, null]).slice(0, 3)
+        );
+      }
+      setRestored(true);
+    };
+    restore();
   }, []);
 
-  // Same mount-clobber guard as the chart view: never write on the mount
-  // pass, only after the restore has had a chance to apply.
-  const layoutPersistGate = useRef(true);
+  // Writes wait for the restore, so the mount pass can never overwrite the
+  // stored layout with the defaults.
   useEffect(() => {
-    if (layoutPersistGate.current) {
-      layoutPersistGate.current = false;
-      return;
-    }
+    if (!restored) return;
     try {
       window.localStorage.setItem(
         LAYOUT_KEY,
@@ -116,73 +135,84 @@ export default function MonitorPage() {
     } catch {
       // Storage disabled — layout simply doesn't persist.
     }
-  }, [layout, extraIds]);
-  /** Last known symbol per slot — keeps a slot on its coin when ids churn. */
-  const slotSymbols = useRef<Array<string | null>>([null, null, null, null]);
+  }, [restored, layout, extraIds]);
   /** Live chart handles per slot — lets arrow keys drive replay directly. */
   const slotHandles = useRef<Record<number, ChartHandle | null>>({});
 
   // The timeframe/range a trader picked follows them across tabs and
   // refreshes, so every coin opens on the same view while scanning.
-  const scanView = useRef<{ timeframe?: string; bars?: number }>({});
+  const [scanView, setScanView] = useState<{ timeframe?: string; bars?: number }>({});
 
-  const fetchData = useCallback(async () => {
-    try {
-      const data = await getMonitoredSignals();
-      setSignals(data);
-      setError(null);
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to fetch monitored signals"
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  // Coins dropped from the watchlist leave the screen at once. The set clears
+  // whenever the server's list changes, so a failed drop comes back with the
+  // next poll instead of hiding a coin that is still monitored.
+  const [dropped, setDropped] = useState<ReadonlySet<string>>(new Set());
+  const [seenIds, setSeenIds] = useState(data?.monitored);
+  if (data?.monitored !== seenIds) {
+    setSeenIds(data?.monitored);
+    setDropped(new Set());
+  }
+  const signals = useMemo(
+    () => (data?.signals ?? []).filter((s) => !dropped.has(s.id)),
+    [data, dropped]
+  );
 
-  useEffect(() => {
-    fetchData();
-    if (!autoRefresh) return;
-    const interval = setInterval(fetchData, 30000);
-    return () => clearInterval(interval);
-  }, [autoRefresh, fetchData]);
-
-  const handleUnmonitor = async (id: string) => {
-    try {
-      await toggleMonitor(id);
-    } catch {
-      return;
+  /** Last known symbol per slot — keeps a slot on its coin when ids churn. */
+  const [slotSymbols, setSlotSymbols] = useState<Array<string | null>>([null, null, null, null]);
+  // Remember what each extra slot currently shows (adjusted during render).
+  const shownSymbols = useMemo(() => {
+    const next = [...slotSymbols];
+    for (let slot = 1; slot <= 3; slot++) {
+      const id = extraIds[slot - 1];
+      const byId = id ? signals.find((s) => s.id === id) : undefined;
+      if (byId) next[slot] = byId.symbol;
     }
-    // When a dropped coin was on screen, move to one of its neighbours
-    // instead of snapping back to the top of the list.
-    const droppingSlot = id === active?.id ? 0 : extraIds.indexOf(id) + 1;
-    if (droppingSlot > 0) {
-      const index = signals.findIndex((s) => s.id === id);
-      const neighbour = signals[index + 1] ?? signals[index - 1] ?? null;
-      setSlotCoin(droppingSlot, neighbour ? neighbour.id : null);
-    }
-    setSignals((prev) => prev.filter((s) => s.id !== id));
-  };
+    return next;
+  }, [slotSymbols, extraIds, signals]);
+  if (shownSymbols.some((symbol, i) => symbol !== slotSymbols[i])) {
+    setSlotSymbols(shownSymbols);
+  }
 
   // Slots follow the list. Signal ids change when the scanner re-detects a
   // coin, so fall back to matching on symbol before giving up — otherwise the
   // screen would jump mid-session.
-  const lastSymbolRef = useRef<string | null>(null);
+  const [lastSymbol, setLastSymbol] = useState<string | null>(null);
   const active = useMemo(() => {
     const byId = activeId ? signals.find((s) => s.id === activeId) : undefined;
     if (byId) return byId;
-    const symbol = lastSymbolRef.current;
     return (
-      (symbol ? signals.find((s) => s.symbol === symbol) : undefined) ??
+      (lastSymbol ? signals.find((s) => s.symbol === lastSymbol) : undefined) ??
       signals[0] ??
       null
     );
-  }, [signals, activeId]);
+  }, [signals, activeId, lastSymbol]);
+  if (active && active.symbol !== lastSymbol) setLastSymbol(active.symbol);
 
-  useEffect(() => {
-    if (active) lastSymbolRef.current = active.symbol;
-  }, [active]);
+  /** Point a slot at a coin (and make it the tracked tab when primary). */
+  const setSlotCoin = useCallback(
+    (slot: number, id: string | null) => {
+      if (slot === 0) setActiveId(id);
+      else setExtraIds((prev) => prev.map((v, i) => (i === slot - 1 ? id : v)));
+    },
+    []
+  );
 
+  const unmonitor = useCallback(
+    async (id: string) => {
+      // When a dropped coin was on screen, move to one of its neighbours
+      // instead of snapping back to the top of the list.
+      const droppingSlot = id === active?.id ? 0 : extraIds.indexOf(id) + 1;
+      if (droppingSlot > 0) {
+        const index = signals.findIndex((s) => s.id === id);
+        const neighbour = signals[index + 1] ?? signals[index - 1] ?? null;
+        setSlotCoin(droppingSlot, neighbour ? neighbour.id : null);
+      }
+      setDropped((prev) => new Set(prev).add(id));
+      const ok = await setWatched(id, false);
+      if (!ok) setDropped((prev) => new Set([...prev].filter((x) => x !== id)));
+    },
+    [active, extraIds, signals, setSlotCoin, setWatched]
+  );
   // Ring when a brand-new signal lands at the top of the polled list.
   useNewSignalAlert(signals, autoRefresh);
 
@@ -194,17 +224,14 @@ export default function MonitorPage() {
       const id = extraIds[slot - 1];
       if (!id) return null;
       const byId = signals.find((s) => s.id === id);
-      if (byId) {
-        slotSymbols.current[slot] = byId.symbol;
-        return byId;
-      }
-      const symbol = slotSymbols.current[slot];
+      if (byId) return byId;
+      const symbol = slotSymbols[slot];
       const bySymbol = symbol
         ? signals.find((s) => s.symbol === symbol)
         : undefined;
       return bySymbol ?? null;
     },
-    [signals, extraIds]
+    [signals, extraIds, slotSymbols]
   );
 
   const stepTab = useCallback(
@@ -220,16 +247,7 @@ export default function MonitorPage() {
       const next = (index + delta + signals.length) % signals.length;
       setSlotCoin(focusedSlot, signals[next].id);
     },
-    [signals, active, focusedSlot, resolveExtra]
-  );
-
-  /** Point a slot at a coin (and make it the tracked tab when primary). */
-  const setSlotCoin = useCallback(
-    (slot: number, id: string | null) => {
-      if (slot === 0) setActiveId(id);
-      else setExtraIds((prev) => prev.map((v, i) => (i === slot - 1 ? id : v)));
-    },
-    []
+    [signals, active, focusedSlot, resolveExtra, setSlotCoin]
   );
 
   // Arrow keys flip coins while scanning — unless the focused slot is in
@@ -263,268 +281,224 @@ export default function MonitorPage() {
 
   if (loading) {
     return (
-      <DashboardLayout>
-        <div className="space-y-6 animate-pulse">
-          <div className="h-9 w-64 bg-white/5 rounded-xl" />
-          <div className="glass rounded-2xl h-64" />
+      <BleedLayout>
+        <div className="p-4 sm:p-6">
+          <PageLoading title="the monitor" layout="chart" />
         </div>
-      </DashboardLayout>
+      </BleedLayout>
     );
   }
 
-  if (error) {
+  if (!data) {
     return (
-      <DashboardLayout>
-        <div className="flex items-center justify-center min-h-[60vh]">
-          <div className="glass rounded-2xl p-8 text-center max-w-sm">
-            <div className="w-12 h-12 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center mx-auto mb-4">
-              <Activity className="w-5 h-5 text-red-400" />
-            </div>
-            <h3 className="text-foreground font-semibold mb-1">
-              Connection Error
-            </h3>
-            <p className="text-sm text-muted-foreground">{error}</p>
-          </div>
+      <BleedLayout>
+        <div className="p-4 sm:p-6">
+          <ErrorState message={error} onRetry={() => void reload()} />
         </div>
-      </DashboardLayout>
+      </BleedLayout>
     );
   }
+
+  const focusedSignal = focusedSlot === 0 ? active : resolveExtra(focusedSlot);
+  const LayoutIcon = LAYOUTS.find((l) => l.value === layout)?.icon ?? Square;
 
   return (
-    <DashboardLayout>
-      <div className="flex h-[calc(100dvh-3rem)] flex-col sm:h-[calc(100dvh-4rem)]">
-        {/* Header */}
-        <div className="flex shrink-0 items-center justify-between gap-4 pb-3 animate-fade-in-up">
-          <div className="flex min-w-0 items-baseline gap-3">
-            <h1 className="text-2xl font-bold text-foreground">Monitor</h1>
-            <span className="truncate text-sm text-muted-foreground">
-              {signals.length} monitored signal{signals.length === 1 ? "" : "s"}
-              {signals.length > 0 && (
-                <span className="hidden md:inline">
-                  {" "}
-                  · ← → to switch coins
-                </span>
-              )}
-            </span>
-          </div>
-          <div className="flex items-center gap-3">
-            {/* Layout picker — 1, 2 side-by-side, 2 stacked, 2×2 */}
-            <div className="relative">
-              <button
-                onClick={() => setOpenLayout((open) => !open)}
-                aria-expanded={openLayout}
-                aria-label="Chart layout"
-                title="Chart layout"
-                className="flex items-center gap-2 px-3 py-1.5 rounded-lg glass text-xs text-muted-foreground hover:text-foreground transition-colors"
-              >
-                {layout === "1" ? (
-                  <Square className="w-3.5 h-3.5" />
-                ) : layout === "2h" ? (
-                  <Columns2 className="w-3.5 h-3.5" />
-                ) : layout === "2v" ? (
-                  <Rows2 className="w-3.5 h-3.5" />
-                ) : (
-                  <LayoutGrid className="w-3.5 h-3.5" />
-                )}
-              </button>
-              {openLayout && (
-                <div className="absolute right-0 top-full z-40 mt-1 w-44 rounded-xl border border-border bg-[#14120e] p-2 shadow-2xl">
-                  {(
-                    [
-                      ["1", "Single chart"],
-                      ["2h", "2 columns"],
-                      ["2v", "2 rows"],
-                      ["4", "2 × 2 grid"],
-                    ] as Array<[Layout, string]>
-                  ).map(([value, label]) => (
-                    <button
-                      key={value}
-                      onClick={() => {
-                        setLayout(value);
-                        setFocusedSlot((f) => Math.min(f, SLOT_COUNT[value] - 1));
-                        setOpenLayout(false);
-                      }}
-                      className={cn(
-                        "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
-                        layout === value
-                          ? "bg-[#d9a441]/10 text-[#d9a441]"
-                          : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
-                      )}
-                    >
-                      {value === "1" ? (
-                        <Square className="h-3.5 w-3.5" />
-                      ) : value === "2h" ? (
-                        <Columns2 className="h-3.5 w-3.5" />
-                      ) : value === "2v" ? (
-                        <Rows2 className="h-3.5 w-3.5" />
-                      ) : (
-                        <LayoutGrid className="h-3.5 w-3.5" />
-                      )}
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-            <button
-              onClick={() => setAutoRefresh(!autoRefresh)}
-              className="flex items-center gap-2 px-3 py-1.5 rounded-lg glass text-xs"
-            >
-              <div
-                className={`w-1.5 h-1.5 rounded-full transition-colors ${
-                  autoRefresh
-                    ? "bg-emerald-400 animate-pulse"
-                    : "bg-muted-foreground/40"
-                }`}
-              />
-              <span className="text-muted-foreground">
-                {autoRefresh ? "Live" : "Paused"}
-              </span>
-            </button>
-            <button
-              onClick={fetchData}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg glass hover:bg-white/[0.08] transition-all text-xs text-muted-foreground hover:text-foreground"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Refresh
-            </button>
-          </div>
-        </div>
-
-        {signals.length === 0 ? (
-          <div className="glass rounded-2xl">
-            <div className="flex flex-col items-center justify-center h-52 text-muted-foreground">
-              <Eye className="w-8 h-8 mb-2 opacity-30" />
-              <p className="text-sm">
-                No monitored signals yet — mark some on the Signals page
-              </p>
-            </div>
-          </div>
-        ) : (
-          <>
-            {/* Coin tabs */}
+    <BleedLayout>
+      <div className="flex h-full min-h-0 flex-col">
+        {/* Slim toolbar: coin tabs on the left, layout and refresh on the right */}
+        <div className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-2 py-1.5 sm:px-3">
+          {signals.length > 0 && (
             <div
               role="tablist"
-              aria-label="Monitored coins"
-              className="flex shrink-0 items-end gap-1 overflow-x-auto border-b border-border"
+              aria-label="Watched coins"
+              className="flex min-w-0 basis-full items-center gap-1 overflow-x-auto sm:flex-1 sm:basis-0"
             >
               {signals.map((sig) => {
-                const focusedSig =
-                  focusedSlot === 0 ? active : resolveExtra(focusedSlot);
-                const selected = sig.id === focusedSig?.id;
+                const selected = sig.id === focusedSignal?.id;
                 const isBuy = sig.direction === "BUY";
                 return (
-                  <button
+                  <div
                     key={sig.id}
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => setSlotCoin(focusedSlot, sig.id)}
                     className={cn(
-                      "group flex shrink-0 items-center gap-1.5 rounded-t-lg border-b-2 px-3.5 py-2 text-xs font-bold transition-colors",
-                      selected
-                        ? "border-[#d9a441] bg-white/[0.04] text-foreground"
-                        : "border-transparent text-muted-foreground hover:bg-white/[0.02] hover:text-foreground"
+                      "group flex shrink-0 items-center rounded-lg transition-colors ease-soft",
+                      selected ? "bg-accent" : "hover:bg-muted"
                     )}
                   >
-                    {isBuy ? (
-                      <ArrowUpRight className="w-3 h-3 text-emerald-400" />
-                    ) : (
-                      <ArrowDownRight className="w-3 h-3 text-red-400" />
-                    )}
-                    <span className="uppercase tracking-wide">{sig.symbol}</span>
-                    {sig.quality && (
-                      <span
-                        className={cn(
-                          "h-1.5 w-1.5 rounded-full",
-                          QUALITY_DOTS[sig.quality] ?? "bg-muted-foreground"
-                        )}
-                        title={`Quality ${sig.quality}`}
-                      />
-                    )}
-                    <span
-                      role="button"
-                      aria-label={`Stop monitoring ${sig.symbol}`}
-                      title="Stop monitoring"
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        handleUnmonitor(sig.id);
-                      }}
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={selected}
+                      tabIndex={selected ? 0 : -1}
+                      onClick={() => setSlotCoin(focusedSlot, sig.id)}
+                      title={`${sig.symbol} · ${sig.interval.toUpperCase()} · quality ${sig.quality ?? "n/a"}`}
+                      className="flex h-8 items-center gap-1.5 rounded-lg pl-2.5 pr-1.5 text-[13px] font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring/60"
+                    >
+                      {isBuy ? (
+                        <ArrowUpRight className="size-3.5 text-profit" />
+                      ) : (
+                        <ArrowDownRight className="size-3.5 text-loss" />
+                      )}
+                      {sig.symbol}
+                      {sig.quality && (
+                        <span
+                          aria-label={`Quality ${sig.quality}`}
+                          className={cn(
+                            "size-1.5 rounded-full",
+                            QUALITY_DOTS[sig.quality] ?? "bg-muted-foreground"
+                          )}
+                        />
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Stop watching ${sig.symbol}`}
+                      title="Stop watching"
+                      onClick={() => void unmonitor(sig.id)}
                       className={cn(
-                        "-mr-1 rounded p-0.5 text-muted-foreground/50 transition-colors hover:bg-red-500/10 hover:text-red-400",
+                        "mr-1 flex size-6 items-center justify-center rounded text-muted-foreground outline-none transition-colors ease-soft hover:bg-loss/10 hover:text-loss focus-visible:ring-2 focus-visible:ring-ring/60",
                         selected
                           ? "opacity-70 hover:opacity-100"
-                          : "opacity-0 group-hover:opacity-70"
+                          : "opacity-0 group-hover:opacity-70 focus-visible:opacity-100"
                       )}
                     >
-                      <X className="w-3 h-3" />
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Chart slots — one coin each, focused slot highlighted */}
-            <div
-              className={cn(
-                "grid min-h-0 flex-1 animate-fade-in-up gap-1",
-                layout === "1" && "grid-cols-1 grid-rows-1",
-                layout === "2h" && "grid-cols-2 grid-rows-1",
-                layout === "2v" && "grid-cols-1 grid-rows-2",
-                layout === "4" && "grid-cols-2 grid-rows-2"
-              )}
-            >
-              {Array.from({ length: slotCount }).map((_, slot) => {
-                const signal = slot === 0 ? active : resolveExtra(slot);
-                const focused = focusedSlot === slot;
-                return (
-                  <div
-                    key={slot}
-                    onPointerDownCapture={() => setFocusedSlot(slot)}
-                    className={cn(
-                      "relative min-h-0 min-w-0 overflow-hidden rounded-lg",
-                      focused
-                        ? "ring-1 ring-[#d9a441]/50"
-                        : "ring-1 ring-transparent"
-                    )}
-                  >
-                    {signal ? (
-                      <ChartWorkspace
-                        key={`${slot}-${signal.id}`}
-                        signal={signal}
-                        onClose={slot > 0 ? () => setSlotCoin(slot, null) : undefined}
-                        initialTimeframe={scanView.current.timeframe}
-                        initialBars={scanView.current.bars}
-                        onViewChange={(view) => {
-                          scanView.current = view;
-                        }}
-                        replay={replayBySlot[slot] ?? null}
-                        onReplayState={(state) =>
-                          setReplayBySlot((prev) => ({ ...prev, [slot]: state }))
-                        }
-                        syncTime={syncTime}
-                        onCrosshairSync={
-                          slotCount > 1 ? setSyncTimeThrottled : undefined
-                        }
-                        onHandleReady={(handle) => {
-                          slotHandles.current[slot] = handle;
-                        }}
-                        className="h-full"
-                      />
-                    ) : (
-                      <div className="flex h-full flex-col items-center justify-center gap-2 text-muted-foreground">
-                        <LayoutGrid className="h-6 w-6 opacity-30" />
-                        <p className="text-xs">
-                          Empty slot — pick a coin from the tabs above
-                        </p>
-                      </div>
-                    )}
+                      <X className="size-3.5" />
+                    </button>
                   </div>
                 );
               })}
             </div>
-          </>
+          )}
+
+          <div className={cn("flex shrink-0 items-center gap-2", signals.length > 0 && "ml-auto")}>
+            <Popover.Root>
+              <Popover.Trigger
+                render={
+                  <Button
+                    variant="outline"
+                    aria-label="Chart layout"
+                    className="h-8 gap-2 px-3 text-[13px] font-normal text-muted-foreground hover:text-foreground"
+                  />
+                }
+              >
+                <LayoutIcon className="size-3.5" />
+                Layout
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Positioner sideOffset={4} align="end" className="z-50 outline-none">
+                  <Popover.Popup className="popover-surface w-48 rounded-lg p-1">
+                    {LAYOUTS.map(({ value, label, icon: Icon }) => (
+                      <button
+                        key={value}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={layout === value}
+                        onClick={() => {
+                          setLayout(value);
+                          setFocusedSlot((f) => Math.min(f, SLOT_COUNT[value] - 1));
+                        }}
+                        className={cn(
+                          "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] transition-colors ease-soft hover:bg-accent",
+                          layout === value ? "bg-accent text-foreground" : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        <Icon className="size-3.5" />
+                        {label}
+                        {layout === value && <Check className="ml-auto size-3.5 text-primary" />}
+                      </button>
+                    ))}
+                  </Popover.Popup>
+                </Popover.Positioner>
+              </Popover.Portal>
+            </Popover.Root>
+            <DataControls
+              live={autoRefresh}
+              onLiveChange={setAutoRefresh}
+              onRefresh={() => void reload()}
+              refreshing={refreshing}
+              updatedAt={updatedAt}
+            />
+          </div>
+        </div>
+
+        {(error || watchError) && (
+          <div className="px-2 pt-2 sm:px-3">
+            <InlineNotice tone="error">
+              {watchError ?? `Refresh failed (${error}). The charts show the last successful load.`}
+            </InlineNotice>
+          </div>
+        )}
+
+        {signals.length === 0 ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-4">
+            <div className="w-full max-w-md">
+              <EmptyState
+                title="No watched coins yet"
+                hint="Mark signals to watch on the Signals page and their charts open here."
+                action={
+                  <Link
+                    href="/signals"
+                    prefetch={false}
+                    className="inline-flex h-8 items-center rounded-lg bg-primary px-3 text-[13px] font-medium text-primary-foreground transition-colors ease-soft hover:bg-primary/85"
+                  >
+                    Go to Signals
+                  </Link>
+                }
+              />
+            </div>
+          </div>
+        ) : (
+          <div className={cn("grid min-h-0 flex-1 gap-2 p-1.5 sm:p-2", GRID[layout])}>
+            {Array.from({ length: slotCount }).map((_, slot) => {
+              const signal = slot === 0 ? active : resolveExtra(slot);
+              const focused = focusedSlot === slot;
+              return (
+                <div
+                  key={slot}
+                  onPointerDownCapture={() => setFocusedSlot(slot)}
+                  className={cn(
+                    "relative min-h-0 min-w-0 overflow-hidden rounded-xl",
+                    slotCount > 1
+                      ? focused
+                        ? "ring-1 ring-primary/60"
+                        : "ring-1 ring-border"
+                      : ""
+                  )}
+                >
+                  {signal ? (
+                    <ChartWorkspace
+                      key={`${slot}-${signal.id}`}
+                      signal={signal}
+                      onClose={slot > 0 ? () => setSlotCoin(slot, null) : undefined}
+                      initialTimeframe={scanView.timeframe}
+                      initialBars={scanView.bars}
+                      onViewChange={setScanView}
+                      replay={replayBySlot[slot] ?? null}
+                      onReplayState={(state) =>
+                        setReplayBySlot((prev) => ({ ...prev, [slot]: state }))
+                      }
+                      syncTime={syncTime}
+                      onCrosshairSync={
+                        slotCount > 1 ? setSyncTimeThrottled : undefined
+                      }
+                      onHandleReady={(handle) => {
+                        slotHandles.current[slot] = handle;
+                      }}
+                      className="h-full"
+                    />
+                  ) : (
+                    <div className="panel flex h-full flex-col items-center justify-center gap-1 rounded-xl text-center">
+                      <LayoutGrid className="size-5 text-muted-foreground/60" />
+                      <p className="text-[13px] text-muted-foreground">
+                        Empty slot. Pick a coin from the tabs above.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
         )}
       </div>
-    </DashboardLayout>
+    </BleedLayout>
   );
 }

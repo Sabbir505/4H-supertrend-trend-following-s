@@ -40,8 +40,8 @@ export default function RootLayout({
       suppressHydrationWarning
     >
       <body className="min-h-screen antialiased">
-        {/* Animated mesh gradient background */}
-        <div className="mesh-bg" aria-hidden="true" />
+        {/* Still brass embers behind the page */}
+        <div className="ember-bg" aria-hidden="true" />
         <ThemeProvider>
           <SidebarStateProvider>{children}</SidebarStateProvider>
         </ThemeProvider>

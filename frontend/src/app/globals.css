@@ -39,6 +39,19 @@
   --color-popover: var(--popover);
   --color-card-foreground: var(--card-foreground);
   --color-card: var(--card);
+
+  /* P&L and grade colours switch per theme so they stay readable on both. */
+  --color-profit: var(--profit);
+  --color-loss: var(--loss);
+  --color-grade-b: var(--grade-b);
+  --color-grade-c: var(--grade-c);
+
+  /* Type scale: 12px is the floor for interface text. */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1.45;
+  --text-sm: 0.875rem;
+  --text-sm--line-height: 1.5;
+
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -46,6 +59,13 @@
   --radius-2xl: calc(var(--radius) * 1.8);
   --radius-3xl: calc(var(--radius) * 2.2);
   --radius-4xl: calc(var(--radius) * 2.6);
+
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45);
+
+  /* The one curve every transition uses. */
+  --ease-soft: cubic-bezier(0.22, 1, 0.36, 1);
+
+  --content-max: 1600px;
 }
 
 /* ─── Dark Theme — Brass Ledger ─────────────────────────────────────
@@ -55,9 +75,9 @@ html.dark {
   --foreground: #ece7db;
 
   /* Surfaces */
-  --card: rgba(255, 250, 240, 0.03);
+  --card: #13110c;
   --card-foreground: #ece7db;
-  --popover: rgba(22, 20, 16, 0.94);
+  --popover: #1b1812;
   --popover-foreground: #ece7db;
 
   /* Brand / interactive */
@@ -65,16 +85,16 @@ html.dark {
   --primary-foreground: #191307;
   --accent-brand: #d9a441;
   --secondary: rgba(255, 250, 240, 0.06);
-  --secondary-foreground: #97907f;
+  --secondary-foreground: #a39c8b;
   --muted: rgba(255, 250, 240, 0.05);
-  --muted-foreground: #8f887a;
+  --muted-foreground: #9a9383;
   --accent: rgba(255, 250, 240, 0.07);
-  --accent-foreground: #c9c2b2;
+  --accent-foreground: #d6d0c1;
   --destructive: #ef4444;
 
   /* Borders & inputs */
   --border: rgba(236, 231, 219, 0.09);
-  --input: rgba(236, 231, 219, 0.07);
+  --input: rgba(236, 231, 219, 0.12);
   --ring: #d9a441;
 
   /* Chart colours — semantics first */
@@ -84,60 +104,76 @@ html.dark {
   --chart-4: #f87171; /* loss */
   --chart-5: #6b7280; /* slate */
 
-  --radius: 1rem;
+  --profit: #34d399;
+  --loss: #f87171;
+  --grade-b: #6aa8e8;
+  --grade-c: #f2a35c;
+
+  --radius: 0.5rem;
 
   /* Sidebar */
-  --sidebar: rgba(14, 13, 10, 0.82);
-  --sidebar-foreground: #97907f;
+  --sidebar: #0e0d0a;
+  --sidebar-foreground: #9a9383;
   --sidebar-primary: #d9a441;
   --sidebar-primary-foreground: #191307;
   --sidebar-accent: rgba(255, 250, 240, 0.06);
-  --sidebar-accent-foreground: #c9c2b2;
+  --sidebar-accent-foreground: #d6d0c1;
   --sidebar-border: rgba(236, 231, 219, 0.09);
   --sidebar-ring: #d9a441;
+
+  --scrollbar-thumb: rgba(236, 231, 219, 0.16);
+  --scrollbar-thumb-hover: rgba(236, 231, 219, 0.28);
 }
 
 /* ─── Light Theme — Paper Ledger ─────────────────────────────────── */
 :root {
-  --background: #f6f3ec;
+  --background: #f2eee4;
   --foreground: #1c1913;
 
-  --card: rgba(255, 255, 255, 0.6);
+  --card: #fbf9f3;
   --card-foreground: #1c1913;
-  --popover: rgba(255, 255, 255, 0.92);
+  --popover: #fffdf8;
   --popover-foreground: #1c1913;
 
-  --primary: #a87718;
+  --primary: #8a6212;
   --primary-foreground: #ffffff;
   --accent-brand: #a87718;
-  --secondary: rgba(28, 25, 19, 0.05);
-  --secondary-foreground: #5c564a;
-  --muted: rgba(28, 25, 19, 0.04);
-  --muted-foreground: #6d675b;
-  --accent: rgba(28, 25, 19, 0.06);
-  --accent-foreground: #443f35;
-  --destructive: #dc2626;
+  --secondary: rgba(28, 25, 19, 0.06);
+  --secondary-foreground: #4d4739;
+  --muted: rgba(28, 25, 19, 0.05);
+  --muted-foreground: #665f52;
+  --accent: rgba(28, 25, 19, 0.07);
+  --accent-foreground: #2a251c;
+  --destructive: #c62a2a;
 
-  --border: rgba(28, 25, 19, 0.1);
-  --input: rgba(28, 25, 19, 0.07);
+  --border: rgba(28, 25, 19, 0.12);
+  --input: rgba(28, 25, 19, 0.16);
   --ring: #a87718;
 
-  --chart-1: #059669;
-  --chart-2: #b4831c;
+  --chart-1: #0a7a55;
+  --chart-2: #a87718;
   --chart-3: #78716c;
-  --chart-4: #dc2626;
+  --chart-4: #c62a2a;
   --chart-5: #6b7280;
 
-  --radius: 1rem;
+  --profit: #0a7a55;
+  --loss: #c62a2a;
+  --grade-b: #1f5fa8;
+  --grade-c: #b05f14;
 
-  --sidebar: rgba(240, 236, 226, 0.8);
-  --sidebar-foreground: #5c564a;
-  --sidebar-primary: #a87718;
+  --radius: 0.5rem;
+
+  --sidebar: #ebe6da;
+  --sidebar-foreground: #595340;
+  --sidebar-primary: #8a6212;
   --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: rgba(28, 25, 19, 0.06);
-  --sidebar-accent-foreground: #443f35;
+  --sidebar-accent: rgba(28, 25, 19, 0.07);
+  --sidebar-accent-foreground: #2a251c;
   --sidebar-border: rgba(28, 25, 19, 0.1);
   --sidebar-ring: #a87718;
+
+  --scrollbar-thumb: rgba(28, 25, 19, 0.2);
+  --scrollbar-thumb-hover: rgba(28, 25, 19, 0.34);
 }
 
 /* ─── Base ───────────────────────────────────────────────────────── */
@@ -146,262 +182,240 @@ html.dark {
     @apply border-border outline-ring/50;
   }
 
-  body {
-    @apply bg-background text-foreground;
-    font-feature-settings: "rlig" 1, "calt" 1;
-  }
-
   html {
-    @apply font-sans scroll-smooth;
+    @apply font-sans;
   }
 
-  /* Tabular numerals everywhere numbers matter — the ledger never
-     reflows a column while a value ticks. */
-  .font-mono {
-    font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
+  body {
+    @apply bg-background text-foreground antialiased;
+    /* Tabular numerals everywhere — the ledger never reflows a column
+       while a value ticks. */
+    font-feature-settings: "rlig" 1, "calt" 1, "tnum" 1;
+  }
+
+  ::selection {
+    background: color-mix(in oklab, var(--primary) 30%, transparent);
+  }
+
+  /* Anything focusable that does not draw its own ring still shows one. */
+  :where(button, a, [role="tab"], [role="menuitem"], summary):focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 2px;
   }
 
   /* Custom scrollbar */
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 8px;
+    height: 8px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(236, 231, 219, 0.14);
+    background: var(--scrollbar-thumb);
     border-radius: 9999px;
-  }
-  .dark ::-webkit-scrollbar-thumb {
-    background: rgba(236, 231, 219, 0.12);
+    border: 2px solid transparent;
+    background-clip: content-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(236, 231, 219, 0.24);
+    background-color: var(--scrollbar-thumb-hover);
   }
 
   /* Native dropdown lists inherit the OS panel unless told otherwise */
   select option,
   select optgroup {
-    background: #161410;
-    color: #ece7db;
-  }
-}
-
-/* ─── Glass Utility Classes ───────────────────────────────────────── */
-@layer utilities {
-  .glass {
-    background: var(--card);
-    backdrop-filter: blur(24px) saturate(150%);
-    -webkit-backdrop-filter: blur(24px) saturate(150%);
-    border: 1px solid var(--border);
-    box-shadow:
-      0 8px 32px rgba(10, 8, 4, 0.3),
-      inset 0 1px 0 rgba(255, 252, 245, 0.04);
-  }
-
-  .glass-hover {
-    transition: all 0.25s cubic-bezier(0.4, 0, 0.2, 1);
-  }
-
-  .glass-hover:hover {
-    background: rgba(255, 250, 240, 0.05);
-    border-color: rgba(236, 231, 219, 0.15);
-    box-shadow:
-      0 12px 40px rgba(10, 8, 4, 0.35),
-      inset 0 1px 0 rgba(255, 252, 245, 0.07);
-    transform: translateY(-1px);
-  }
-
-  .glass-strong {
-    background: rgba(255, 250, 240, 0.05);
-    backdrop-filter: blur(40px) saturate(160%);
-    -webkit-backdrop-filter: blur(40px) saturate(160%);
-    border: 1px solid rgba(236, 231, 219, 0.11);
-    box-shadow:
-      0 16px 48px rgba(10, 8, 4, 0.4),
-      inset 0 1px 0 rgba(255, 252, 245, 0.06);
-  }
-
-  /* Gradient text */
-  .text-gradient-brand {
-    background: linear-gradient(135deg, #d9a441 0%, #e7c98b 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-
-  .text-gradient-buy {
-    background: linear-gradient(135deg, #34d399 0%, #6ee7b7 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-
-  .text-gradient-sell {
-    background: linear-gradient(135deg, #ef4444 0%, #f97316 100%);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    background-clip: text;
-  }
-
-  /* Ledger eyebrow — indexed section label */
-  .eyebrow {
-    font-family: var(--font-geist-mono), monospace;
-    font-size: 10px;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--muted-foreground);
-  }
-
-  /* Signal glows */
-  .glow-buy {
-    box-shadow: 0 0 16px rgba(52, 211, 153, 0.35), 0 0 4px rgba(52, 211, 153, 0.2);
-  }
-
-  .glow-sell {
-    box-shadow: 0 0 16px rgba(239, 68, 68, 0.35), 0 0 4px rgba(239, 68, 68, 0.2);
-  }
-
-  .glow-primary {
-    box-shadow: 0 0 20px rgba(217, 164, 65, 0.28), 0 0 6px rgba(217, 164, 65, 0.14);
-  }
-
-  /* Animated background — two low embers, calm by design */
-  .mesh-bg {
-    position: fixed;
-    inset: 0;
-    z-index: -1;
-    background: var(--background);
-    overflow: hidden;
-  }
-
-  .mesh-bg::before,
-  .mesh-bg::after {
-    content: "";
-    position: absolute;
-    border-radius: 50%;
-    filter: blur(90px);
-    opacity: 0.4;
-    animation: meshFloat 24s ease-in-out infinite;
-  }
-
-  .mesh-bg::before {
-    width: 560px;
-    height: 560px;
-    background: radial-gradient(
-      circle,
-      rgba(217, 164, 65, 0.13) 0%,
-      transparent 70%
-    );
-    top: -220px;
-    right: -120px;
-    animation-delay: 0s;
-  }
-
-  .mesh-bg::after {
-    width: 480px;
-    height: 480px;
-    background: radial-gradient(
-      circle,
-      rgba(120, 100, 70, 0.12) 0%,
-      transparent 70%
-    );
-    bottom: -180px;
-    left: -120px;
-    animation-delay: -12s;
-  }
-
-  @keyframes meshFloat {
-    0%, 100% {
-      transform: translate(0, 0) scale(1);
-    }
-    33% {
-      transform: translate(40px, -30px) scale(1.05);
-    }
-    66% {
-      transform: translate(-20px, 20px) scale(0.97);
-    }
-  }
-
-  /* Entrance animations */
-  .animate-fade-in-up {
-    animation: fadeInUp 0.5s ease-out forwards;
-  }
-
-  .animate-fade-in {
-    animation: fadeIn 0.4s ease-out forwards;
-  }
-
-  @keyframes fadeInUp {
-    from {
-      opacity: 0;
-      transform: translateY(16px);
-    }
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  @keyframes fadeIn {
-    from {
-      opacity: 0;
-    }
-    to {
-      opacity: 1;
-    }
-  }
-
-  /* Staggered animation delays */
-  .stagger-1 { animation-delay: 0.05s; }
-  .stagger-2 { animation-delay: 0.1s; }
-  .stagger-3 { animation-delay: 0.15s; }
-  .stagger-4 { animation-delay: 0.2s; }
-  .stagger-5 { animation-delay: 0.25s; }
-  .stagger-6 { animation-delay: 0.3s; }
-
-  /* Stat card accent borders */
-  .accent-buy {
-    border-left: 3px solid #34d399;
-  }
-
-  .accent-sell {
-    border-left: 3px solid #f87171;
-  }
-
-  .accent-neutral {
-    border-left: 3px solid #d9a441;
-  }
-
-  /* Table improvements */
-  .glass-table-header {
-    background: rgba(255, 250, 240, 0.03);
-    border-bottom: 1px solid var(--border);
-    position: sticky;
-    top: 0;
-    z-index: 10;
-    backdrop-filter: blur(8px);
-  }
-
-  .glass-table-row {
-    transition: all 0.2s ease;
-  }
-
-  .glass-table-row:hover {
-    background: rgba(255, 250, 240, 0.04);
-    box-shadow: inset 0 0 0 1px rgba(236, 231, 219, 0.07);
+    background: var(--popover);
+    color: var(--popover-foreground);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mesh-bg::before,
-  .mesh-bg::after {
-    animation: none;
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    /* Colour and opacity changes carry state; movement does not. */
+    transition-property:
+      color,
+      background-color,
+      border-color,
+      opacity !important;
+    transition-duration: 120ms !important;
+    scroll-behavior: auto !important;
   }
-  .animate-fade-in-up,
-  .animate-fade-in {
-    animation-duration: 0.01s;
+}
+
+/* ─── Chart grab zones ────────────────────────────────────────────── */
+/* Draggable chart marks (price alert lines) move vertically, so their grab
+   cursor has to win over the inline cursor the chart library paints on its
+   panes. */
+[data-chart-grab] * {
+  cursor: ns-resize !important;
+}
+
+/* ─── Surfaces & Typography Utilities ─────────────────────────────── */
+@layer utilities {
+  /* Card surface: flat ink with a hairline edge. No blur — dozens of cards
+     repainting under backdrop-filter costs more than it adds. */
+  .panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    box-shadow: inset 0 1px 0 rgba(255, 252, 245, 0.025);
   }
+
+  .panel-hover {
+    transition:
+      background-color 150ms ease,
+      border-color 150ms ease;
+  }
+
+  .panel-hover:hover {
+    border-color: color-mix(in oklab, var(--foreground) 20%, transparent);
+  }
+
+  /* Floating layers that sit over content (menus, toolbars, tooltips). */
+  .popover-surface {
+    background: color-mix(in oklab, var(--popover) 94%, transparent);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-popover);
+  }
+
+  /* Small muted label above a value or over a group of controls. */
+  .label {
+    font-size: 12px;
+    line-height: 1.45;
+    font-weight: 500;
+    color: var(--muted-foreground);
+  }
+
+  /* Table header cell: same size as body text, muted, medium weight. */
+  .table-head {
+    background: var(--muted);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+
+  .table-row {
+    transition: background-color 120ms ease;
+  }
+
+  .table-row:hover {
+    background: var(--muted);
+  }
+
+  /* Liveness indicator — a slow ring around a steady dot. */
+  .live-dot {
+    position: relative;
+  }
+
+  .live-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 9999px;
+    background: inherit;
+    animation: liveRing 2.4s ease-out infinite;
+  }
+
+  @keyframes liveRing {
+    0% {
+      transform: scale(1);
+      opacity: 0.7;
+    }
+    70%,
+    100% {
+      transform: scale(2.4);
+      opacity: 0;
+    }
+  }
+
+  /* Fills the viewport below the layout chrome from sm up: mirrors main's
+     paddings (24 / 24 / 32px) and the 48px top bar that exists below lg.
+     Phones let the page scroll instead, so the height stays auto there. */
+  .fill-viewport {
+    height: auto;
+    min-height: calc(100dvh - 5rem);
+  }
+
+  @media (min-width: 640px) {
+    .fill-viewport {
+      height: calc(100dvh - 6rem);
+      min-height: 0;
+    }
+  }
+
+  @media (min-width: 1024px) {
+    .fill-viewport {
+      height: calc(100dvh - 3rem);
+    }
+  }
+
+  @media (min-width: 1536px) {
+    .fill-viewport {
+      height: calc(100dvh - 4rem);
+    }
+  }
+
+  /* Page title in the display serif. */
+  .page-title {
+    font-family: var(--font-display), serif;
+    font-size: 1.75rem;
+    line-height: 1.1;
+    letter-spacing: -0.01em;
+    color: var(--foreground);
+  }
+
+  @media (min-width: 640px) {
+    .page-title {
+      font-size: 2rem;
+    }
+  }
+}
+
+/* ─── Background ──────────────────────────────────────────────────── */
+/* Two low embers, fixed and still: they warm the ink without moving. */
+.ember-bg {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  background: var(--background);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ember-bg::before,
+.ember-bg::after {
+  content: "";
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(90px);
+  opacity: 0.4;
+}
+
+.ember-bg::before {
+  width: 560px;
+  height: 560px;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--primary) 14%, transparent) 0%,
+    transparent 70%
+  );
+  top: -220px;
+  right: -120px;
+}
+
+.ember-bg::after {
+  width: 480px;
+  height: 480px;
+  background: radial-gradient(
+    circle,
+    color-mix(in oklab, var(--primary) 11%, transparent) 0%,
+    transparent 70%
+  );
+  bottom: -180px;
+  left: -120px;
 }

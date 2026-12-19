@@ -1,260 +1,282 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { DailyPnlPoint } from "@/lib/api";
+import { cn, formatUsd } from "@/lib/utils";
 
-const MONTH_LABELS = [
+const MONTHS = [
   "Jan", "Feb", "Mar", "Apr", "May", "Jun",
   "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
-// rows are Monday-first; only every other weekday gets a label
-const WEEKDAY_LABELS = ["Mon", "", "Wed", "", "Fri", "", ""];
-
-const monthLabel = (ym: string) => {
-  const [y, mo] = ym.split("-");
-  return `${MONTH_LABELS[parseInt(mo, 10) - 1] ?? ym} '${y.slice(2)}`;
-};
-
-const fmtUsd = (v: number) =>
-  `${v >= 0 ? "+" : "-"}$${Math.abs(v).toFixed(2)}`;
-
-// color intensity relative to the day with the largest |P/L| in the range
-const GAIN_SHADES = [
-  "rgba(52,211,153,0.35)",
-  "rgba(52,211,153,0.55)",
-  "rgba(52,211,153,0.8)",
-  "#34d399",
-];
-const LOSS_SHADES = [
-  "rgba(248,113,113,0.35)",
-  "rgba(248,113,113,0.55)",
-  "rgba(248,113,113,0.8)",
-  "#f87171",
-];
-const shadeFor = (pnl: number, maxAbs: number) => {
-  if (!maxAbs) return GAIN_SHADES[1];
-  const level =
-    Math.abs(pnl) / maxAbs > 0.75 ? 3
-    : Math.abs(pnl) / maxAbs > 0.5 ? 2
-    : Math.abs(pnl) / maxAbs > 0.25 ? 1
-    : 0;
-  return (pnl >= 0 ? GAIN_SHADES : LOSS_SHADES)[level];
-};
-
-const CELL = 14; // px, square
+/** Monday-first; every other weekday gets a label. */
+const WEEKDAYS = ["Mon", "", "Wed", "", "Fri", "", ""];
+/** A month label overflows its narrow column to the right, so two labels
+    need this many columns between them. */
+const LABEL_GAP = 4;
 const GAP = 3;
+const LABEL_WIDTH = 34;
+const CELL_MIN = 14;
+const CELL_MAX = 44;
+/** Cells aim for this size; whole weeks are added until the row is full. */
+const CELL_TARGET = 36;
+const MIN_WEEKS = 8;
+/** Strength steps, weakest to strongest, as an opacity of the P&L colour. */
+const OPACITY = [35, 55, 80, 100];
+/** Height reserved while the container is being measured, so nothing jumps. */
+const UNMEASURED_HEIGHT = 24 + 7 * (CELL_TARGET + GAP) + 40;
 
 interface Cell {
-  date: string; // YYYY-MM-DD (may be padding, no data)
+  date: string; // YYYY-MM-DD (padding or a future day, no data)
   point?: DailyPnlPoint;
 }
 
-interface HoverState {
+interface Hover {
   x: number;
   y: number;
   cell: Cell;
 }
 
+const shade = (pnl: number, maxAbs: number) => {
+  const share = maxAbs ? Math.abs(pnl) / maxAbs : 0;
+  const opacity = OPACITY[share > 0.75 ? 3 : share > 0.5 ? 2 : share > 0.25 ? 1 : 0];
+  const color = pnl >= 0 ? "var(--profit)" : "var(--loss)";
+  return `color-mix(in oklab, ${color} ${opacity}%, transparent)`;
+};
+
+const cellLabel = (cell: Cell) =>
+  cell.point
+    ? `${cell.date}: ${formatUsd(cell.point.pnl_usd)}, ${cell.point.trades} trades, ${cell.point.winners} wins, ${cell.point.losers} losses`
+    : `${cell.date}: no closed trades`;
+
+/**
+ * One label per month, placed on the week that contains its first day.
+ * Where two would collide the later one wins: it names most of the grid.
+ */
+function monthLabels(weeks: Cell[][]): Record<number, string> {
+  const labels: Record<number, string> = {};
+  const candidates: Array<[number, string]> = [];
+  let lastMonth = "";
+  weeks.forEach((week, i) => {
+    const ym = week[0].date.slice(0, 7);
+    if (ym === lastMonth) return;
+    lastMonth = ym;
+    candidates.push([i, `${MONTHS[Number(ym.slice(5)) - 1] ?? ym} ’${ym.slice(2, 4)}`]);
+  });
+  let keptAt = Infinity;
+  for (let c = candidates.length - 1; c >= 0; c--) {
+    const [col, label] = candidates[c];
+    if (keptAt - col < LABEL_GAP) continue;
+    keptAt = col;
+    labels[col] = label;
+  }
+  return labels;
+}
+
 export function PnlHeatmap({ days }: { days: DailyPnlPoint[] }) {
-  const [hover, setHover] = useState<HoverState | null>(null);
+  const [hover, setHover] = useState<Hover | null>(null);
+  const wrap = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(0);
+
+  // Cells size to the card so the grid fills it without growing huge on
+  // wide screens or overflowing on phones.
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
 
   // Continuous Monday-aligned calendar grid from the first to the last
-  // trading day; empty cells render as faint placeholders.
-  const { weeks, monthTotals, stats, maxAbs } = useMemo(() => {
-    const byDate = new Map(days.map((d) => [d.date, d]));
-
+  // trading day; days without a close render as faint placeholders.
+  const grid = useMemo(() => {
+    if (days.length === 0) return null;
+    const byDate = new Map(days.map((d) => [d.date, d] as const));
     const start = new Date(`${days[0].date}T00:00:00Z`);
     const end = new Date(`${days[days.length - 1].date}T00:00:00Z`);
+    if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+      return null;
+    }
     // pad back to Monday so week columns align
     start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
 
     const weeks: Cell[][] = [[]];
-    const monthTotals = new Map<string, { pnl: number; trades: number }>();
-    let total = 0;
-    let best = -Infinity;
-    let worst = Infinity;
     let maxAbs = 0;
-
-    for (
-      let cur = new Date(start);
-      cur <= end;
-      cur.setUTCDate(cur.getUTCDate() + 1)
-    ) {
-      const iso = cur.toISOString().slice(0, 10);
-      const point = byDate.get(iso);
+    for (let cur = new Date(start); cur <= end; cur.setUTCDate(cur.getUTCDate() + 1)) {
+      const date = cur.toISOString().slice(0, 10);
+      const point = byDate.get(date);
       const week = weeks[weeks.length - 1];
-      week.push({ date: iso, point });
+      week.push({ date, point });
       if (week.length === 7) weeks.push([]);
-      if (point) {
-        total += point.pnl_usd;
-        best = Math.max(best, point.pnl_usd);
-        worst = Math.min(worst, point.pnl_usd);
-        maxAbs = Math.max(maxAbs, Math.abs(point.pnl_usd));
-        const ym = iso.slice(0, 7);
-        const m = monthTotals.get(ym) ?? { pnl: 0, trades: 0 };
-        m.pnl += point.pnl_usd;
-        m.trades += point.trades;
-        monthTotals.set(ym, m);
-      }
+      if (point) maxAbs = Math.max(maxAbs, Math.abs(point.pnl_usd));
     }
     if (weeks[weeks.length - 1].length === 0) weeks.pop();
-
-    return {
-      weeks,
-      monthTotals: [...monthTotals.entries()],
-      stats: { total, best, worst },
-      maxAbs,
-    };
+    return { weeks, maxAbs };
   }, [days]);
 
-  // month label sits on the first week column that contains the month's 1st
-  const monthAtWeek = useMemo(() => {
-    const labels: Record<number, string> = {};
-    let last = "";
-    weeks.forEach((week, i) => {
-      for (const c of week) {
-        const ym = c.date.slice(0, 7);
-        if (ym !== last) {
-          last = ym;
-          labels[i] = monthLabel(ym);
-          return;
-        }
-      }
-    });
-    return labels;
-  }, [weeks]);
+  if (!grid) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        The engine returned no daily P&amp;L for this period.
+      </p>
+    );
+  }
+
+  // Newest weeks fill the card: as many as fit at roughly the target cell
+  // size, never fewer than MIN_WEEKS and never more than the data holds.
+  const fitWeeks = Math.floor((width - LABEL_WIDTH + GAP) / (CELL_TARGET + GAP));
+  const weekCount = Math.max(MIN_WEEKS, Math.min(grid.weeks.length, fitWeeks));
+  const weeks = grid.weeks.slice(-weekCount);
+  const cell = Math.max(
+    CELL_MIN,
+    Math.min(
+      CELL_MAX,
+      Math.floor((width - LABEL_WIDTH - GAP * (weeks.length - 1)) / weeks.length)
+    )
+  );
+  const labels = monthLabels(weeks);
+  // Totals describe what is on screen, which may be fewer weeks than the data.
+  const visible = weeks
+    .flat()
+    .filter((c) => c.point)
+    .map((c) => c.point!.pnl_usd);
+  const total = visible.reduce((sum, pnl) => sum + pnl, 0);
+
+  const show = (cell: Cell, x: number, y: number) => setHover({ x, y, cell });
 
   return (
-    <div>
-      <div className="overflow-x-auto pb-1">
-        <div className="min-w-max">
+    <div ref={wrap} style={width === 0 ? { height: UNMEASURED_HEIGHT } : undefined}>
+      {width > 0 && (
+        <>
           {/* month labels */}
-          <div className="flex mb-1.5" style={{ marginLeft: 30 }}>
+          <div className="flex" style={{ paddingLeft: LABEL_WIDTH + GAP }}>
             {weeks.map((_, i) => (
-              <div
-                key={i}
-                className="text-[10px] text-muted-foreground whitespace-nowrap"
-                style={{ width: CELL, marginRight: GAP }}
-              >
-                {monthAtWeek[i] ?? ""}
+              <div key={i} className="relative shrink-0" style={{ width: cell + GAP }}>
+                {labels[i] && (
+                  <span className="absolute top-0 left-0 whitespace-nowrap text-xs text-muted-foreground">
+                    {labels[i]}
+                  </span>
+                )}
               </div>
             ))}
           </div>
-          <div className="flex">
+
+          <div className="mt-1.5 flex" style={{ gap: GAP }}>
             {/* weekday labels */}
-            <div className="flex flex-col" style={{ width: 30, marginRight: 6 }}>
-              {WEEKDAY_LABELS.map((d, i) => (
+            <div
+              aria-hidden="true"
+              className="flex shrink-0 flex-col"
+              style={{ width: LABEL_WIDTH, gap: GAP }}
+            >
+              {WEEKDAYS.map((day, i) => (
                 <div
                   key={i}
-                  className="text-[9px] leading-none text-muted-foreground"
-                  style={{ height: CELL, marginBottom: GAP }}
+                  className="flex items-center text-xs text-muted-foreground"
+                  style={{ height: cell }}
                 >
-                  {d}
+                  {day}
                 </div>
               ))}
             </div>
+
             {/* day cells */}
             {weeks.map((week, i) => (
-              <div key={i} className="flex flex-col">
-                {week.map((cell) => (
+              <div key={i} className="flex shrink-0 flex-col" style={{ width: cell, gap: GAP }}>
+                {week.map((c) => (
                   <div
-                    key={cell.date}
-                    className="rounded-[3px] transition-transform hover:scale-125 hover:ring-1 hover:ring-white/30"
+                    key={c.date}
+                    role="img"
+                    tabIndex={0}
+                    aria-label={cellLabel(c)}
                     style={{
-                      width: CELL,
-                      height: CELL,
-                      marginBottom: GAP,
-                      background: cell.point
-                        ? shadeFor(cell.point.pnl_usd, maxAbs)
-                        : "rgba(255,255,255,0.03)",
+                      width: cell,
+                      height: cell,
+                      background: c.point ? shade(c.point.pnl_usd, grid.maxAbs) : "var(--muted)",
                     }}
-                    onMouseEnter={(e) =>
-                      setHover({ x: e.clientX, y: e.clientY, cell })
-                    }
+                    className={cn(
+                      "rounded outline-none transition-[filter] duration-100 focus-visible:ring-2 focus-visible:ring-ring",
+                      c.point && "hover:brightness-125"
+                    )}
+                    onMouseEnter={(event) => show(c, event.clientX, event.clientY)}
                     onMouseLeave={() => setHover(null)}
+                    onFocus={(event) => {
+                      const rect = event.currentTarget.getBoundingClientRect();
+                      show(c, rect.left + rect.width / 2, rect.top);
+                    }}
+                    onBlur={() => setHover(null)}
                   />
                 ))}
               </div>
             ))}
           </div>
-        </div>
-      </div>
 
-      {/* hover tooltip */}
+          <div className="mt-4 flex flex-wrap items-center gap-x-6 gap-y-2">
+            <p className="text-[13px] text-muted-foreground">
+              <span className={cn("font-mono font-medium", total >= 0 ? "text-profit" : "text-loss")}>
+                {formatUsd(total)}
+              </span>{" "}
+              over the last {weeks.length} week{weeks.length === 1 ? "" : "s"}
+              {visible.length > 0 && (
+                <>
+                  {" "}
+                  · best day <span className="font-mono text-profit">{formatUsd(Math.max(...visible))}</span>
+                  {" "}
+                  · worst day <span className="font-mono text-loss">{formatUsd(Math.min(...visible))}</span>
+                </>
+              )}
+            </p>
+            <div className="ml-auto flex items-center gap-1 text-xs text-muted-foreground" aria-hidden="true">
+              <span className="mr-1">Loss</span>
+              {OPACITY.map((opacity) => (
+                <span
+                  key={opacity}
+                  className="size-2.5 rounded-[2px]"
+                  style={{ background: `color-mix(in oklab, var(--loss) ${opacity}%, transparent)` }}
+                />
+              ))}
+              {OPACITY.map((opacity) => (
+                <span
+                  key={opacity}
+                  className="size-2.5 rounded-[2px]"
+                  style={{ background: `color-mix(in oklab, var(--profit) ${opacity}%, transparent)` }}
+                />
+              ))}
+              <span className="ml-1">Profit</span>
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* tooltip — kept inside the viewport */}
       {hover && (
         <div
-          className="fixed z-50 pointer-events-none rounded-xl border border-white/10 bg-[rgba(22,20,16,0.95)] px-3 py-2 text-xs text-[#ece7db]"
+          className="popover-surface pointer-events-none fixed z-50 rounded-lg px-3 py-2 text-xs"
           style={{
-            left: hover.x,
-            top: hover.y - 10,
+            left: Math.min(Math.max(hover.x, 120), window.innerWidth - 120),
+            top: hover.y - 8,
             transform: "translate(-50%, -100%)",
           }}
         >
-          <p className="font-semibold mb-1">{hover.cell.date}</p>
+          <p className="font-medium text-foreground">{hover.cell.date}</p>
           {hover.cell.point ? (
             <>
               <p
-                className={`font-mono font-bold ${
-                  hover.cell.point.pnl_usd >= 0
-                    ? "text-emerald-400"
-                    : "text-red-400"
-                }`}
+                className={cn(
+                  "mt-0.5 font-mono text-sm font-medium",
+                  hover.cell.point.pnl_usd >= 0 ? "text-profit" : "text-loss"
+                )}
               >
-                {fmtUsd(hover.cell.point.pnl_usd)}
+                {formatUsd(hover.cell.point.pnl_usd)}
               </p>
-              <p className="text-muted-foreground mt-0.5">
-                {hover.cell.point.trades} trades ·{" "}
-                {hover.cell.point.winners}W / {hover.cell.point.losers}L
+              <p className="text-muted-foreground">
+                {hover.cell.point.trades} trades · {hover.cell.point.winners}W / {hover.cell.point.losers}L
               </p>
             </>
           ) : (
-            <p className="text-muted-foreground">no closed trades</p>
+            <p className="mt-0.5 text-muted-foreground">No closed trades</p>
           )}
         </div>
       )}
-
-      {/* month totals + range stats */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 mt-4">
-        {monthTotals.map(([ym, m]) => (
-          <span
-            key={ym}
-            className={`font-mono text-xs font-semibold ${
-              m.pnl >= 0 ? "text-emerald-400" : "text-red-400"
-            }`}
-          >
-            {monthLabel(ym)}{" "}
-            {fmtUsd(Math.round(m.pnl * 100) / 100)}
-            <span className="text-muted-foreground font-normal">
-              {" "}({m.trades}t)
-            </span>
-          </span>
-        ))}
-        {Number.isFinite(stats.best) && (
-          <span className="ml-auto text-[11px] text-muted-foreground font-mono">
-            best {fmtUsd(stats.best)} · worst {fmtUsd(stats.worst)}
-          </span>
-        )}
-      </div>
-
-      {/* legend */}
-      <div className="flex items-center gap-1.5 mt-2 text-[10px] text-muted-foreground">
-        <span>loss</span>
-        {LOSS_SHADES.map((c, i) => (
-          <span
-            key={i}
-            className="w-2.5 h-2.5 rounded-[2px]"
-            style={{ background: c }}
-          />
-        ))}
-        {GAIN_SHADES.map((c, i) => (
-          <span
-            key={i}
-            className="w-2.5 h-2.5 rounded-[2px]"
-            style={{ background: c }}
-          />
-        ))}
-        <span>profit</span>
-      </div>
     </div>
   );
 }

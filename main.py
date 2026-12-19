@@ -308,8 +308,13 @@ def start_frontend():
     # export we fall back to the dev server, which inlines the env var below.
     if (frontend_dir / "dist" / "index.html").exists():
         logger.info("Serving frontend static export on http://localhost:3001 ...")
-        cmd = [sys.executable, "-m", "http.server", "3001",
-               "--bind", "127.0.0.1", "--directory", str(frontend_dir / "dist")]
+        # serve.py is python -m http.server plus the things a static export
+        # needs: woff2 font types (so preloaded fonts are not fetched twice),
+        # threaded requests and cache headers (immutable hashed assets,
+        # no-cache HTML so a fresh build shows up on reload).
+        cmd = [sys.executable, str(frontend_dir / "serve.py"),
+               "--port", "3001", "--bind", "127.0.0.1",
+               "--directory", str(frontend_dir / "dist")]
         env = None
     else:
         logger.info("No static export found — starting frontend dev server "

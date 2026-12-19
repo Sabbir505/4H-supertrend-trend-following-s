@@ -104,12 +104,12 @@ export function AlertRunner() {
       {fired.map((item) => (
         <div
           key={item.key}
-          className="flex items-start gap-3 rounded-xl border border-[#d9a441]/40 bg-[#14120e]/95 p-3 shadow-2xl backdrop-blur"
+          className="flex items-start gap-3 rounded-xl border border-primary/40 bg-[#14120e]/95 p-3 shadow-2xl backdrop-blur"
         >
-          <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-[#d9a441]" />
+          <BellRing className="mt-0.5 h-4 w-4 shrink-0 text-primary" />
           <div className="min-w-0 flex-1">
             <p className="text-xs font-bold text-foreground">{item.symbol} alert</p>
-            <p className="font-mono text-[11px] text-[#d9a441]">
+            <p className="font-mono text-xs text-primary">
               price reached {item.price}
             </p>
           </div>

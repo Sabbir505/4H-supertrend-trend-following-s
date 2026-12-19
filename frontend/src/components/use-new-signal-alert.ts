@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { playAlertSound, primeAudio } from "@/lib/sound";
+import { playAlertSound } from "@/lib/sound";
 import type { Signal } from "@/lib/api";
 
 /**
@@ -16,8 +16,9 @@ export function useNewSignalAlert(signals: Signal[], enabled = true): void {
   useEffect(() => {
     if (!enabled || signals.length === 0) return;
 
-    // The first pass only primes the cursor (and the audio context, which
-    // browsers require a user gesture for) — no sound for history.
+    // The first pass only primes the cursor — no sound for history. (The
+    // audio context is unlocked by AlertRunner on the first real gesture;
+    // creating it here, before any gesture, only logs an autoplay warning.)
     // Take the genuinely newest rather than trusting the API's ordering.
     const newest = signals.reduce((best, signal) =>
       (signal.detected_at ?? "") > (best.detected_at ?? "") ? signal : best
@@ -25,7 +26,6 @@ export function useNewSignalAlert(signals: Signal[], enabled = true): void {
     if (!primedRef.current) {
       primedRef.current = true;
       lastSeenRef.current = newest.id;
-      void primeAudio();
       return;
     }
 

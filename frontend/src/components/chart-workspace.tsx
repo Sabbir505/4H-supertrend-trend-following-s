@@ -11,19 +11,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import {
-  ArrowDownRight,
-  ArrowUpRight,
-  Bell,
   ChevronDown,
   Clock,
   Copy,
-  Eye,
-  EyeOff,
-  FastForward,
   Layers,
   Lock,
   LockOpen,
-  MousePointer2,
   PaintBucket,
   Pause,
   Play,
@@ -32,13 +25,13 @@ import {
   Star,
   StepBack,
   StepForward,
-  Trash2,
   Undo2,
   X,
 } from "lucide-react";
 import type { AlertDirection } from "@/lib/alerts";
 import { prefetchCandles } from "@/lib/candles";
-import { Badge } from "@/components/ui/badge";
+import { GradeChip, SideChip } from "@/components/chips";
+import { Button } from "@/components/ui/button";
 import {
   TradingChart,
   type ChartHandle,
@@ -55,8 +48,11 @@ import {
   IconCandles,
   IconCamera,
   IconCrossLine,
+  IconCursor,
   IconEllipse,
   IconExtLine,
+  IconEye,
+  IconEyeOff,
   IconFib,
   IconFullscreen,
   IconHeikin,
@@ -70,8 +66,10 @@ import {
   IconNote,
   IconRay,
   IconRectangle,
+  IconReplay,
   IconShortPos,
   IconText,
+  IconTrash,
   IconTrendline,
   IconVLine,
   IconZoomIn,
@@ -93,7 +91,8 @@ import {
   useIndicators,
 } from "@/lib/indicators";
 import { useAlerts } from "@/lib/alerts";
-import { cn, formatPrice, formatTimestamp } from "@/lib/utils";
+import { useSignalMarker } from "@/lib/signal-levels";
+import { cn, formatPrice, formatTimestamp, pnlClass, priceDecimals } from "@/lib/utils";
 
 type IconComponent = ComponentType<{ className?: string }>;
 
@@ -103,7 +102,7 @@ const TOOLS: Array<{
   hint: string;
   icon: IconComponent;
 }> = [
-  { id: "cursor", label: "Pan", hint: "Drag empty space to pan · click a mark to select and edit it", icon: MousePointer2 },
+  { id: "cursor", label: "Pan", hint: "Drag empty space to pan · click a mark to select and edit it", icon: IconCursor },
   { id: "trendline", label: "Trend line", hint: "Drag or click two points — returns to pan after one shape", icon: IconTrendline },
   { id: "ray", label: "Ray", hint: "Drag from an anchor — the line runs on into the future", icon: IconRay },
   { id: "extline", label: "Extended line", hint: "A line running through both points, extended both ways", icon: IconExtLine },
@@ -126,6 +125,23 @@ const TOOLS: Array<{
 
 const COLORS = ["#d9a441", "#34d399", "#f87171", "#7dd3fc", "#c084fc", "#f5f5f4"];
 
+/** Replay playback speeds: how long each bar is held on screen. */
+const REPLAY_SPEEDS = [
+  { label: "1×", ms: 600 },
+  { label: "2×", ms: 300 },
+  { label: "5×", ms: 120 },
+] as const;
+
+/** Keys the chart answers to, listed in the chart settings menu. */
+const SHORTCUTS: ReadonlyArray<[keys: string, action: string]> = [
+  ["Esc", "Deselect, back to pan"],
+  ["Del", "Remove selected drawing"],
+  ["Ctrl+Z", "Undo"],
+  ["Ctrl+Shift+Z", "Redo"],
+  ["Scroll", "Zoom the time axis"],
+  ["Drag", "Pan the chart"],
+];
+
 /**
  * Left-rail groups, TradingView-style: one button per group, related tools in
  * a flyout. A group with a single tool acts as that tool's button directly.
@@ -136,7 +152,7 @@ const TOOL_GROUPS: Array<{
   icon: IconComponent;
   toolIds: DrawingTool[];
 }> = [
-  { id: "cursor", label: "Pan", icon: MousePointer2, toolIds: ["cursor"] },
+  { id: "cursor", label: "Pan", icon: IconCursor, toolIds: ["cursor"] },
   { id: "lines", label: "Trend lines", icon: IconTrendline, toolIds: ["trendline", "ray", "extline", "arrow"] },
   { id: "levels", label: "Levels", icon: IconHLine, toolIds: ["hline", "hray", "vline", "crossline"] },
   { id: "shapes", label: "Shapes", icon: IconRectangle, toolIds: ["rect", "ellipse"] },
@@ -147,13 +163,6 @@ const TOOL_GROUPS: Array<{
   { id: "alert", label: "Alert", icon: IconAlertBell, toolIds: ["alert"] },
   { id: "measure", label: "Measure", icon: IconMeasure, toolIds: ["measure"] },
 ];
-
-const QUALITY_STYLES: Record<string, string> = {
-  A: "border-emerald-500/30 text-emerald-400 bg-emerald-500/5",
-  B: "border-sky-500/30 text-sky-400 bg-sky-500/5",
-  C: "border-amber-500/30 text-amber-400 bg-amber-500/5",
-  D: "border-red-500/30 text-red-400 bg-red-500/5",
-};
 
 function drawingLabel(d: Drawing): string {
   switch (d.type) {
@@ -317,6 +326,7 @@ type OpenMenu =
   | "alerts"
   | "indicators"
   | "chartSettings"
+  | "tools"
   | `grp:${string}`
   | null;
 
@@ -367,6 +377,8 @@ interface ChartWorkspaceProps {
   /** Watch toggle for the fullscreen modal (signals page). */
   monitored?: boolean;
   onToggleMonitor?: (signal: Signal) => void;
+  /** Open on the signal's candle even when it lies outside the default view. */
+  revealSignal?: boolean;
   className?: string;
 }
 
@@ -388,6 +400,7 @@ export function ChartWorkspace({
   onHandleReady,
   monitored = false,
   onToggleMonitor,
+  revealSignal = false,
   className,
 }: ChartWorkspaceProps) {
   const [tool, setTool] = useState<DrawingTool>("cursor");
@@ -406,19 +419,19 @@ export function ChartWorkspace({
   const [magnet, setMagnet] = useState(false);
   const [hideDrawings, setHideDrawings] = useState(false);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+  /** Viewport anchor for the rail flyout — portalled so the scrolling rail can't clip it. */
+  const [flyoutPos, setFlyoutPos] = useState<{ left: number; top: number } | null>(null);
   /** Right-click position on the chart, for the context menu. */
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; price: number | null } | null>(null);
   /** Pending alert creation — pick a direction before it arms. */
   const [alertDraft, setAlertDraft] = useState<{ price: number } | null>(null);
+  /** The price field exactly as typed; it only becomes an alert once valid. */
+  const [alertPrice, setAlertPrice] = useState("");
+  const alertPriceRef = useRef<HTMLInputElement>(null);
   const [alertDirection, setAlertDirection] = useState<AlertDirection>("cross");
   const [gridVisible, setGridVisible] = useState(true);
   const [playing, setPlaying] = useState(false);
   const [speedIdx, setSpeedIdx] = useState(0);
-  const replaySpeeds = [
-    { label: "1×", ms: 600 },
-    { label: "2×", ms: 300 },
-    { label: "5×", ms: 120 },
-  ];
   /** Floating annotation toolbar offset — null means centred at the top. */
   const [objPos, setObjPos] = useState<{ x: number; y: number } | null>(null);
   /** Favourite tools, floating on the chart — persisted with their position. */
@@ -438,7 +451,7 @@ export function ChartWorkspace({
     remove: removeIndicator,
     update: updateIndicator,
   } = useIndicators();
-  const { alerts, add: addAlert, remove: removeAlert, rearm } = useAlerts();
+  const { alerts, add: addAlert, remove: removeAlert, update: updateAlert, rearm } = useAlerts();
 
   const interval = timeframe;
 
@@ -466,12 +479,33 @@ export function ChartWorkspace({
   const isBuy = signal.direction === "BUY";
   const symbolAlerts = alerts.filter((a) => a.symbol === signal.symbol.toUpperCase());
   const selected = drawings.find((d) => d.id === selectedId) ?? null;
+  const selectedLocked = selected?.locked === true;
 
-  const marker = useMemo(() => {
-    const t = new Date(signal.detected_at).getTime();
-    if (Number.isNaN(t)) return null;
-    return { t: Math.floor(t / 1000), p: signal.price, label: "SIGNAL" };
-  }, [signal.detected_at, signal.price]);
+  /** Open the alert dialog on a price (the crosshair's, or the last close). */
+  const openAlert = (price: number) => {
+    // The crosshair's price carries float noise; open on a clean, tradable number.
+    const factor = 10 ** priceDecimals(price);
+    setAlertPrice(String(Math.round(price * factor) / factor));
+    setAlertDirection("cross");
+    setAlertDraft({ price });
+  };
+  const parsedAlertPrice = Number(alertPrice);
+  const alertPriceValid =
+    alertPrice.trim() !== "" && Number.isFinite(parsedAlertPrice) && parsedAlertPrice > 0;
+  /** How the typed price sits against the last close, so a typo shows up as an absurd gap. */
+  const alertPriceHint = !alertPriceValid
+    ? "Enter a price above zero."
+    : lastClose != null && lastClose > 0
+      ? `${formatPrice(parsedAlertPrice)} is ${Math.abs((parsedAlertPrice / lastClose - 1) * 100).toFixed(2)}% ${parsedAlertPrice >= lastClose ? "above" : "below"} the last close.`
+      : "The alert rings once the price crosses this level.";
+
+  // The field takes focus as soon as the dialog opens.
+  useEffect(() => {
+    if (alertDraft) alertPriceRef.current?.select();
+  }, [alertDraft]);
+
+  // The signal's trade box — entry, stop and target on the candle that fired it.
+  const marker = useSignalMarker(signal);
 
   const pnlPct = useMemo(() => {
     if (lastClose == null) return null;
@@ -479,7 +513,6 @@ export function ChartWorkspace({
     return move * 100 * (isBuy ? 1 : -1);
   }, [lastClose, signal.price, isBuy]);
 
-  const activeTool = TOOLS.find((t) => t.id === tool);
   const activeChartType = CHART_TYPES.find((t) => t.id === chartType);
   const activeStrokeStyle = STROKE_STYLES.find((s) => s.id === lineStyle);
   /** Drawing settings show while a tool is armed or an annotation is selected. */
@@ -524,38 +557,38 @@ export function ChartWorkspace({
   }, [timeframe, bars, onViewChange]);
 
   // The trader's chart view (type, scales, grid, scan timeframe) persists
-  // across sessions — applied once after mount, saved on every change.
+  // across sessions — restored once after mount, saved on every change.
+  // localStorage is client-only, so the restore has to follow hydration.
+  const [restored, setRestored] = useState(false);
   useEffect(() => {
-    viewPersistGate.current = true;
-    const stored = loadChartView();
-    if (!initialTimeframe && stored.timeframe) setTimeframe(stored.timeframe);
-    if (initialBars == null && typeof stored.bars === "number") {
-      setBars(stored.bars);
-    }
-    if (stored.chartType) setChartType(stored.chartType);
-    if (stored.scaleMode) setScaleMode(stored.scaleMode);
-    if (typeof stored.gridVisible === "boolean") {
-      setGridVisible(stored.gridVisible);
-    }
-    if (stored.color) setColor(stored.color);
-    if (typeof stored.width === "number") setLineWidth(stored.width);
-    if (stored.style) setLineStyle(stored.style);
-    setToolStyles(loadToolStyles());
-    favsPersistGate.current = true;
-    const favs = loadFavs();
-    setFavs(favs.tools);
-    setFavPos(favs.pos);
+    const restore = () => {
+      const stored = loadChartView();
+      if (!initialTimeframe && stored.timeframe) setTimeframe(stored.timeframe);
+      if (initialBars == null && typeof stored.bars === "number") {
+        setBars(stored.bars);
+      }
+      if (stored.chartType) setChartType(stored.chartType);
+      if (stored.scaleMode) setScaleMode(stored.scaleMode);
+      if (typeof stored.gridVisible === "boolean") {
+        setGridVisible(stored.gridVisible);
+      }
+      if (stored.color) setColor(stored.color);
+      if (typeof stored.width === "number") setLineWidth(stored.width);
+      if (stored.style) setLineStyle(stored.style);
+      setToolStyles(loadToolStyles());
+      const favs = loadFavs();
+      setFavs(favs.tools);
+      setFavPos(favs.pos);
+      setRestored(true);
+    };
+    restore();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Skip the first persist invocation so the mount pass (with default state)
+  // Writes wait for the restore, so the mount pass (with default state)
   // can't clobber the stored view before the restore above has applied.
-  const viewPersistGate = useRef(true);
   useEffect(() => {
-    if (viewPersistGate.current) {
-      viewPersistGate.current = false;
-      return;
-    }
+    if (!restored) return;
     try {
       window.localStorage.setItem(
         VIEW_KEY,
@@ -573,7 +606,7 @@ export function ChartWorkspace({
     } catch {
       // Storage disabled — the view simply doesn't persist.
     }
-  }, [timeframe, bars, chartType, scaleMode, gridVisible, color, lineWidth, lineStyle]);
+  }, [restored, timeframe, bars, chartType, scaleMode, gridVisible, color, lineWidth, lineStyle]);
 
   // Hand the chart handle to the page so global keys can drive replay.
   useEffect(() => {
@@ -605,6 +638,8 @@ export function ChartWorkspace({
       }
       if ((event.key === "Delete" || event.key === "Backspace") && selectedId) {
         event.preventDefault();
+        // Locked annotations stay put until unlocked from the floating bar.
+        if (selectedLocked) return;
         chartHandle.current?.removeDrawing(selectedId);
         setSelectedId(null);
         return;
@@ -623,7 +658,7 @@ export function ChartWorkspace({
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [selectedId]);
+  }, [selectedId, selectedLocked]);
 
   // Playback — the chart notifies us on every step; stop at the newest bar.
   useEffect(() => {
@@ -634,7 +669,7 @@ export function ChartWorkspace({
         return;
       }
       chartHandle.current?.replayStep(1);
-    }, replaySpeeds[speedIdx].ms);
+    }, REPLAY_SPEEDS[speedIdx].ms);
     return () => clearInterval(id);
   }, [playing, replay, speedIdx]);
 
@@ -647,14 +682,60 @@ export function ChartWorkspace({
     }
   };
 
+  /** Chart fills the whole window: the workspace goes fixed over the page and,
+   *  where the browser allows it, the document itself enters fullscreen. */
+  const [maximised, setMaximised] = useState(false);
+
   const toggleFullscreen = () => {
+    const next = !maximised;
+    setMaximised(next);
     try {
-      if (document.fullscreenElement) void document.exitFullscreen();
-      else void document.documentElement.requestFullscreen();
+      if (next) {
+        if (!document.fullscreenElement) {
+          // Embedded frames may refuse native fullscreen; the fixed overlay
+          // still fills the window on its own.
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        }
+      } else if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
     } catch {
       // Fullscreen is best-effort.
     }
   };
+
+  // The browser can leave fullscreen on its own (Esc, system gesture) — follow it.
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      if (!document.fullscreenElement) setMaximised(false);
+    };
+    document.addEventListener("fullscreenchange", onFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", onFullscreenChange);
+  }, []);
+
+  // Maximised: lock the page behind and let Escape (when native fullscreen was
+  // refused) bring the chart back.
+  useEffect(() => {
+    if (!maximised) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      if (document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+      setMaximised(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [maximised]);
+
+  /** Hiding marks also drops the selection so the floating bar can't edit an invisible shape. */
+  const toggleHideDrawings = useCallback(() => {
+    setHideDrawings((hidden) => !hidden);
+    setSelectedId(null);
+  }, []);
 
   // ── Floating annotation toolbar dragging ─────────────────────────────────
   function onObjBarPointerDown(event: ReactPointerEvent<HTMLDivElement>) {
@@ -691,15 +772,32 @@ export function ChartWorkspace({
   const toggleMenu = (menu: Exclude<OpenMenu, null>) =>
     setOpenMenu((m) => (m === menu ? null : menu));
 
-  // ── Favourite tools: star in the flyouts, floating draggable bar ─────────
-  // Skip the first write so the mount pass can't clobber the saved set
-  // before the restore effect has applied it (StrictMode double-mounts too).
-  const favsPersistGate = useRef(true);
+  /** Anchor a portalled rail flyout beside its group button, clamped to the viewport. */
+  const openRailFlyout = (
+    group: (typeof TOOL_GROUPS)[number],
+    anchor: HTMLElement
+  ) => {
+    const rect = anchor.getBoundingClientRect();
+    const height = 16 + group.toolIds.length * 32;
+    setFlyoutPos({
+      left: rect.right + 8,
+      top: Math.max(8, Math.min(rect.top, window.innerHeight - height - 8)),
+    });
+    setOpenMenu(`grp:${group.id}`);
+  };
+
+  // A portalled flyout is anchored to pixels, so a resize would strand it.
   useEffect(() => {
-    if (favsPersistGate.current) {
-      favsPersistGate.current = false;
-      return;
-    }
+    if (!openMenu?.startsWith("grp:")) return;
+    const close = () => setOpenMenu(null);
+    window.addEventListener("resize", close);
+    return () => window.removeEventListener("resize", close);
+  }, [openMenu]);
+
+  // ── Favourite tools: star in the flyouts, floating draggable bar ─────────
+  // Saved on every change, once the restore has had its turn.
+  useEffect(() => {
+    if (!restored) return;
     try {
       window.localStorage.setItem(
         FAVS_KEY,
@@ -708,7 +806,7 @@ export function ChartWorkspace({
     } catch {
       // Storage disabled — favourites don't persist.
     }
-  }, [favs, favPos]);
+  }, [restored, favs, favPos]);
 
   const toggleFav = (id: DrawingTool) =>
     setFavs((prev) =>
@@ -803,101 +901,74 @@ export function ChartWorkspace({
   );
 
   return (
-    <div className={cn("flex min-h-0 flex-col", className)}>
-      {/* Header */}
-      <div className="flex shrink-0 items-center justify-between gap-4 border-b border-border px-5 py-3">
-        <div className="flex min-w-0 items-center gap-3">
-          <h2 className="truncate text-lg font-bold text-foreground">
+    <div
+      className={cn(
+        "flex min-h-0 flex-col",
+        maximised && "fixed inset-0 z-[70] bg-background",
+        className
+      )}
+    >
+      {/* Header — the meta line drops under the title row on narrow screens */}
+      <div className="flex shrink-0 flex-wrap items-center gap-x-4 gap-y-2 border-b border-border px-4 py-2.5 sm:px-5 sm:py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <h2 className="truncate text-lg font-medium text-foreground">
             {signal.symbol}
           </h2>
-          <Badge
-            variant="outline"
-            className={cn(
-              "text-[10px] font-bold",
-              isBuy
-                ? "border-emerald-500/30 text-emerald-400 bg-emerald-500/5"
-                : "border-red-500/30 text-red-400 bg-red-500/5"
-            )}
-          >
-            {isBuy ? (
-              <ArrowUpRight className="w-3 h-3" />
-            ) : (
-              <ArrowDownRight className="w-3 h-3" />
-            )}
-            {signal.direction}
-          </Badge>
+          <SideChip side={isBuy ? "BUY" : "SELL"} />
           {signal.quality && (
-            <Badge
-              variant="outline"
-              className={cn(
-                "text-[10px] font-bold",
-                QUALITY_STYLES[signal.quality] ??
-                  "border-white/10 text-muted-foreground"
-              )}
-              title={signal.quality_reason ?? undefined}
-            >
-              {signal.quality}
-            </Badge>
+            <GradeChip grade={signal.quality} reason={signal.quality_reason} />
           )}
-          <span className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-            <Layers className="w-3 h-3 opacity-60" />
+        </div>
+        <span className="flex basis-full items-center gap-3 text-xs text-muted-foreground sm:basis-auto">
+          <span className="flex items-center gap-1.5">
+            <Layers className="h-3 w-3 opacity-70" />
             {signal.source} · {interval.toUpperCase()}
           </span>
-          <span className="hidden items-center gap-1.5 text-[11px] text-muted-foreground sm:flex">
-            <Clock className="w-3 h-3 opacity-60" />
+          <span className="flex items-center gap-1.5">
+            <Clock className="h-3 w-3 opacity-70" />
             {formatTimestamp(signal.detected_at)}
           </span>
-        </div>
+        </span>
 
-        <div className="flex items-center gap-4">
+        <div className="ml-auto flex items-center gap-4">
           <div className="text-right">
-            <p className="font-mono text-sm font-bold text-foreground">
+            <p className="font-mono text-sm font-medium text-foreground">
               {lastClose != null ? formatPrice(lastClose) : "—"}
             </p>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-              Last close
-            </p>
+            <p className="label">Last close</p>
           </div>
           <div className="text-right">
-            <p
-              className={cn(
-                "font-mono text-sm font-bold",
-                pnlPct == null
-                  ? "text-foreground"
-                  : pnlPct >= 0
-                    ? "text-emerald-400"
-                    : "text-red-400"
-              )}
-            >
+            <p className={cn("font-mono text-sm font-medium", pnlClass(pnlPct))}>
               {pnlPct == null ? "—" : `${pnlPct >= 0 ? "+" : ""}${pnlPct.toFixed(2)}%`}
             </p>
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-              vs entry {formatPrice(signal.price)}
-            </p>
+            <p className="label">vs entry {formatPrice(signal.price)}</p>
           </div>
           {onToggleMonitor && (
             <button
+              type="button"
               onClick={() => onToggleMonitor(signal)}
               title={monitored ? "Stop monitoring" : "Add to monitor"}
               aria-label={monitored ? "Stop monitoring" : "Add to monitor"}
+              aria-pressed={monitored}
               className={cn(
-                "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-bold transition-colors",
+                "flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[13px] font-medium transition-colors ease-soft",
                 monitored
-                  ? "bg-[#d9a441]/15 text-[#d9a441]"
-                  : "bg-[#d9a441] text-[#141310] hover:opacity-90"
+                  ? "bg-primary/15 text-primary"
+                  : "bg-primary text-primary-foreground hover:bg-primary/85"
               )}
             >
-              {monitored ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-              {monitored ? "WATCHING" : "MONITOR"}
+              {monitored ? <IconEye className="h-3.5 w-3.5" /> : <IconEyeOff className="h-3.5 w-3.5" />}
+              {monitored ? "Watching" : "Monitor"}
             </button>
           )}
           {onClose && (
             <button
+              type="button"
               onClick={onClose}
               aria-label="Close chart"
-              className="rounded-lg p-2 text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+              className="rounded-lg p-2 text-muted-foreground transition-colors ease-soft hover:bg-accent hover:text-foreground"
             >
-              <X className="w-4 h-4" />
+              <X className="h-4 w-4" />
             </button>
           )}
         </div>
@@ -906,7 +977,14 @@ export function ChartWorkspace({
       {/* Body */}
       <div className="flex min-h-0 flex-1">
         {/* Tool rail */}
-        <div className="relative z-30 flex w-14 shrink-0 flex-col items-center gap-1 border-r border-border py-3">
+        {/* Scrolls when the chart is short, so the lower tools stay reachable. */}
+        <div
+          aria-label="Chart drawing tools"
+          onScroll={() => {
+            if (openMenu?.startsWith("grp:")) setOpenMenu(null);
+          }}
+          className="relative z-30 hidden w-14 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r border-border py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden sm:flex"
+        >
           {TOOL_GROUPS.map((group) => {
             const GroupIcon = group.icon;
             const containsActive = group.toolIds.includes(tool);
@@ -915,104 +993,129 @@ export function ChartWorkspace({
             );
             const open = openMenu === `grp:${group.id}`;
             const label = TOOLS.find((t) => t.id === tool)?.label ?? group.label;
+            const hasMenu = group.toolIds.length > 1;
             return (
               <div key={group.id} className="relative shrink-0" data-menu-root>
                 <button
-                  onClick={() => {
-                    if (group.toolIds.length === 1) {
+                  type="button"
+                  onClick={(event) => {
+                    if (!hasMenu) {
                       armTool(group.toolIds[0]);
                       setOpenMenu(null);
                     } else if (containsActive && tool !== "cursor") {
-                      setOpenMenu(open ? null : `grp:${group.id}`);
+                      if (open) setOpenMenu(null);
+                      else openRailFlyout(group, event.currentTarget);
                     } else {
                       // First click selects the group's default tool; the
-                      // caret region (long-press/second click) opens the rest.
+                      // corner triangle (right-click / second click) opens the rest.
                       armTool(group.toolIds[0]);
                       setOpenMenu(null);
                     }
                   }}
                   onContextMenu={(event) => {
                     event.preventDefault();
-                    setOpenMenu(`grp:${group.id}`);
+                    openRailFlyout(group, event.currentTarget);
                   }}
                   title={
-                    group.toolIds.length > 1
+                    hasMenu
                       ? `${label} — right-click for all ${group.label.toLowerCase()}`
                       : group.label
                   }
                   aria-label={group.label}
                   aria-pressed={containsActive}
+                  aria-haspopup={hasMenu ? "menu" : undefined}
+                  aria-expanded={hasMenu ? open : undefined}
                   className={cn(
                     "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors",
                     containsActive
-                      ? "bg-[#d9a441]/15 text-[#d9a441]"
-                      : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                      ? "bg-primary/15 text-primary"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
                   )}
                 >
                   <GroupIcon className="h-4 w-4" />
-                  {group.toolIds.length > 1 && (
-                    <span className="absolute bottom-0.5 right-0.5 h-1.5 w-1.5 rounded-full bg-current opacity-60" />
+                  {hasMenu && (
+                    <svg
+                      aria-hidden="true"
+                      viewBox="0 0 6 6"
+                      className="absolute bottom-1 right-1 h-1.5 w-1.5 opacity-60"
+                    >
+                      <path d="M6 0 V6 H0 Z" fill="currentColor" />
+                    </svg>
                   )}
                 </button>
-                {open && (
-                  <div className="absolute left-full top-0 z-50 ml-1 w-44 rounded-xl border border-border bg-[#14120e] p-1.5 shadow-2xl">
-                    {groupTools.map((t) => {
-                      const Icon = t.icon;
-                      return (
-                        <div
-                          key={t.id}
-                          className="group relative flex w-full items-center"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => {
-                              armTool(t.id);
-                              setOpenMenu(null);
-                            }}
-                            title={t.hint}
-                            className={cn(
-                              "flex flex-1 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
-                              tool === t.id
-                                ? "bg-[#d9a441]/10 text-[#d9a441]"
-                                : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
-                            )}
+                {open &&
+                  flyoutPos &&
+                  createPortal(
+                    <div
+                      data-menu-root
+                      role="menu"
+                      aria-label={`${group.label} tools`}
+                      style={{ left: flyoutPos.left, top: flyoutPos.top }}
+                      className="fixed z-[60] w-44 rounded-xl border border-border bg-popover p-1.5 shadow-2xl"
+                    >
+                      {groupTools.map((t) => {
+                        const Icon = t.icon;
+                        return (
+                          <div
+                            key={t.id}
+                            role="none"
+                            className="group relative flex w-full items-center"
                           >
-                            <Icon className="h-3.5 w-3.5 shrink-0" />
-                            {t.label}
-                          </button>
-                          <button
-                            type="button"
-                            aria-label={
-                              favs.includes(t.id)
-                                ? `Unfavourite ${t.label}`
-                                : `Favourite ${t.label}`
-                            }
-                            title={
-                              favs.includes(t.id)
-                                ? "Remove from favourites"
-                                : "Pin to the favourites bar"
-                            }
-                            onClick={(event) => {
-                              event.stopPropagation();
-                              toggleFav(t.id);
-                            }}
-                            className={cn(
-                              "absolute right-1 rounded p-0.5 transition-colors",
-                              favs.includes(t.id)
-                                ? "text-[#d9a441] opacity-100"
-                                : "text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-80"
-                            )}
-                          >
-                            <Star
-                              className="h-3 w-3"
-                              fill={favs.includes(t.id) ? "currentColor" : "none"}
-                            />
-                          </button>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                            <button
+                              type="button"
+                              role="menuitemradio"
+                              aria-checked={tool === t.id}
+                              onClick={() => {
+                                armTool(t.id);
+                                setOpenMenu(null);
+                              }}
+                              title={t.hint}
+                              className={cn(
+                                "flex flex-1 items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
+                                tool === t.id
+                                  ? "bg-primary/10 text-primary"
+                                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                              )}
+                            >
+                              <Icon className="h-4 w-4 shrink-0" />
+                              {t.label}
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitemcheckbox"
+                              aria-checked={favs.includes(t.id)}
+                              aria-label={
+                                favs.includes(t.id)
+                                  ? `Unfavourite ${t.label}`
+                                  : `Favourite ${t.label}`
+                              }
+                              title={
+                                favs.includes(t.id)
+                                  ? "Remove from favourites"
+                                  : "Pin to the favourites bar"
+                              }
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                toggleFav(t.id);
+                              }}
+                              className={cn(
+                                "absolute right-1 rounded p-0.5 transition-colors focus-visible:opacity-100 group-focus-within:opacity-100",
+                                favs.includes(t.id)
+                                  ? "text-primary opacity-100"
+                                  : "text-muted-foreground opacity-0 hover:text-foreground group-hover:opacity-80"
+                              )}
+                            >
+                              <Star
+                                className="h-3 w-3"
+                                fill={favs.includes(t.id) ? "currentColor" : "none"}
+                              />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>,
+                    document.body
+                  )}
               </div>
             );
           })}
@@ -1021,22 +1124,25 @@ export function ChartWorkspace({
 
           {/* Rail utilities, TradingView-style: zoom, magnet, eye, trash */}
           <button
+            type="button"
             onClick={() => chartHandle.current?.zoom(1.25)}
             title="Zoom in"
             aria-label="Zoom in"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <IconZoomIn className="h-4 w-4" />
           </button>
           <button
+            type="button"
             onClick={() => chartHandle.current?.zoom(0.8)}
             title="Zoom out"
             aria-label="Zoom out"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <IconZoomOut className="h-4 w-4" />
           </button>
           <button
+            type="button"
             onClick={() => setMagnet((on) => !on)}
             title="Magnet — snap drawings to OHLC"
             aria-label="Magnet — snap drawings to OHLC"
@@ -1044,27 +1150,29 @@ export function ChartWorkspace({
             className={cn(
               "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors",
               magnet
-                ? "bg-[#d9a441]/15 text-[#d9a441]"
-                : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                ? "bg-primary/15 text-primary"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground"
             )}
           >
             <IconMagnet className="h-4 w-4" />
           </button>
           <button
-            onClick={() => setHideDrawings((hidden) => !hidden)}
+            type="button"
+            onClick={toggleHideDrawings}
             title={hideDrawings ? "Show all drawings" : "Hide all drawings"}
             aria-label={hideDrawings ? "Show all drawings" : "Hide all drawings"}
             aria-pressed={hideDrawings}
             className={cn(
               "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors",
               hideDrawings
-                ? "bg-[#d9a441]/15 text-[#d9a441]"
-                : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                ? "bg-primary/15 text-primary"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground"
             )}
           >
-            {hideDrawings ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+            {hideDrawings ? <IconEyeOff className="h-4 w-4" /> : <IconEye className="h-4 w-4" />}
           </button>
           <button
+            type="button"
             onClick={() => {
               chartHandle.current?.clearDrawings();
               setSelectedId(null);
@@ -1072,18 +1180,144 @@ export function ChartWorkspace({
             disabled={drawings.length === 0}
             title="Remove all drawings"
             aria-label="Remove all drawings"
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground disabled:opacity-30"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
           >
-            <Trash2 className="h-4 w-4" />
+            <IconTrash className="h-4 w-4" />
           </button>
         </div>
 
         {/* Chart */}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Toolbar — interval, series, ranges, contextual drawing settings */}
-          <div className="flex h-[46px] shrink-0 items-center gap-1 overflow-x-clip border-b border-border/60 px-3">
+          <div className="flex min-h-[46px] shrink-0 flex-wrap items-center gap-1 border-b border-border/60 px-2 py-1 sm:px-3">
+            {/* Phones hide the tool rail: one picker holds every tool and the rail utilities */}
+            <div className="relative sm:hidden" data-menu-root>
+              <button
+                type="button"
+                onClick={() => toggleMenu("tools")}
+                aria-expanded={openMenu === "tools"}
+                aria-label="Drawing tools"
+                className={cn(
+                  "flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] font-medium transition-colors ease-soft",
+                  openMenu === "tools" || tool !== "cursor"
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                )}
+              >
+                {(() => {
+                  const ActiveIcon = TOOLS.find((t) => t.id === tool)?.icon ?? IconCursor;
+                  return <ActiveIcon className="h-4 w-4" />;
+                })()}
+                {TOOLS.find((t) => t.id === tool)?.label ?? "Tools"}
+                <ChevronDown className="h-3 w-3" />
+              </button>
+              {openMenu === "tools" && (
+                <div className="popover-surface fixed inset-x-2 bottom-2 z-50 max-h-[72dvh] overflow-y-auto rounded-xl p-2">
+                  <div className="mb-1.5 flex items-center justify-between px-1">
+                    <span className="label">Drawing tools</span>
+                    <button
+                      type="button"
+                      onClick={() => setOpenMenu(null)}
+                      aria-label="Close tools"
+                      className="rounded-md p-1 text-muted-foreground transition-colors ease-soft hover:bg-accent hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                  <div className="grid grid-cols-3 gap-1">
+                    {TOOLS.map((t) => {
+                      const Icon = t.icon;
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          title={t.hint}
+                          aria-pressed={tool === t.id}
+                          onClick={() => {
+                            armTool(t.id);
+                            setOpenMenu(null);
+                          }}
+                          className={cn(
+                            "flex flex-col items-center gap-1 rounded-lg px-1 py-2 text-xs transition-colors ease-soft",
+                            tool === t.id
+                              ? "bg-primary/15 text-primary"
+                              : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                          )}
+                        >
+                          <Icon className="h-4 w-4" />
+                          <span className="w-full truncate text-center">{t.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-2 flex items-center justify-between gap-1 border-t border-border pt-2">
+                    <button
+                      type="button"
+                      onClick={() => chartHandle.current?.zoom(1.25)}
+                      aria-label="Zoom in"
+                      title="Zoom in"
+                      className="flex h-9 flex-1 items-center justify-center rounded-lg text-muted-foreground transition-colors ease-soft hover:bg-accent hover:text-foreground"
+                    >
+                      <IconZoomIn className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => chartHandle.current?.zoom(0.8)}
+                      aria-label="Zoom out"
+                      title="Zoom out"
+                      className="flex h-9 flex-1 items-center justify-center rounded-lg text-muted-foreground transition-colors ease-soft hover:bg-accent hover:text-foreground"
+                    >
+                      <IconZoomOut className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMagnet((on) => !on)}
+                      aria-label="Magnet — snap drawings to OHLC"
+                      title="Magnet — snap drawings to OHLC"
+                      aria-pressed={magnet}
+                      className={cn(
+                        "flex h-9 flex-1 items-center justify-center rounded-lg transition-colors ease-soft",
+                        magnet
+                          ? "bg-primary/15 text-primary"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                      )}
+                    >
+                      <IconMagnet className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={toggleHideDrawings}
+                      aria-label={hideDrawings ? "Show all drawings" : "Hide all drawings"}
+                      title={hideDrawings ? "Show all drawings" : "Hide all drawings"}
+                      aria-pressed={hideDrawings}
+                      className={cn(
+                        "flex h-9 flex-1 items-center justify-center rounded-lg transition-colors ease-soft",
+                        hideDrawings
+                          ? "bg-primary/15 text-primary"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                      )}
+                    >
+                      {hideDrawings ? <IconEyeOff className="h-4 w-4" /> : <IconEye className="h-4 w-4" />}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        chartHandle.current?.clearDrawings();
+                        setSelectedId(null);
+                      }}
+                      disabled={drawings.length === 0}
+                      aria-label="Remove all drawings"
+                      title="Remove all drawings"
+                      className="flex h-9 flex-1 items-center justify-center rounded-lg text-muted-foreground transition-colors ease-soft hover:bg-accent hover:text-foreground disabled:opacity-30"
+                    >
+                      <IconTrash className="h-4 w-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
             {/* Interval — the common frames stay visible; the chevron holds the rest */}
-            <div className="flex items-center rounded-md bg-white/[0.03] p-0.5">
+            <div className="flex items-center rounded-md bg-muted p-0.5">
               {QUICK_INTERVALS.map((tf) => (
                 <button
                   key={tf}
@@ -1093,10 +1327,10 @@ export function ChartWorkspace({
                   aria-pressed={timeframe === tf}
                   title={`${tf} candles`}
                   className={cn(
-                    "rounded px-1.5 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors",
+                    "rounded px-1.5 py-1 font-mono text-xs uppercase transition-colors",
                     timeframe === tf
-                      ? "bg-[#d9a441]/15 text-[#d9a441]"
-                      : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                      ? "bg-primary/15 text-primary"
+                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
                   )}
                 >
                   {tf}
@@ -1111,10 +1345,10 @@ export function ChartWorkspace({
                 aria-label="More timeframes"
                 title="All timeframes"
                 className={cn(
-                  "rounded-md px-2 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors",
+                  "rounded-md px-2 py-1 font-mono text-xs uppercase transition-colors",
                   openMenu === "interval"
-                    ? "bg-[#d9a441]/15 text-[#d9a441]"
-                    : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
                 {QUICK_INTERVALS.includes(interval) ? (
@@ -1127,10 +1361,10 @@ export function ChartWorkspace({
                 )}
               </button>
               {openMenu === "interval" && (
-                <div className="absolute left-0 top-full z-40 mt-1 w-44 rounded-xl border border-border bg-[#14120e] p-1.5 shadow-2xl">
+                <div className="absolute left-0 top-full z-40 mt-1 w-44 rounded-xl border border-border bg-popover p-1.5 shadow-2xl">
                   {INTERVAL_GROUPS.map((group) => (
                     <div key={group.label} className="mb-1 last:mb-0">
-                      <p className="px-2 py-1 text-[9px] uppercase tracking-wider text-muted-foreground/70">
+                      <p className="px-2 py-1 text-xs uppercase text-muted-foreground/70">
                         {group.label}
                       </p>
                       <div className="grid grid-cols-3 gap-1 px-1">
@@ -1143,10 +1377,10 @@ export function ChartWorkspace({
                               setOpenMenu(null);
                             }}
                             className={cn(
-                              "rounded-md py-1 font-mono text-[10px] uppercase transition-colors",
+                              "rounded-md py-1 font-mono text-xs uppercase transition-colors",
                               timeframe === tf
-                                ? "bg-[#d9a441]/15 text-[#d9a441]"
-                                : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                                ? "bg-primary/15 text-primary"
+                                : "text-muted-foreground hover:bg-accent hover:text-foreground"
                             )}
                           >
                             {tf}
@@ -1168,17 +1402,17 @@ export function ChartWorkspace({
                 aria-label="Chart type"
                 title={activeChartType?.label}
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md px-2 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors",
+                  "flex items-center gap-1.5 rounded-md px-2 py-1 font-mono text-xs uppercase transition-colors",
                   openMenu === "chartType"
-                    ? "bg-[#d9a441]/15 text-[#d9a441]"
-                    : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
                 {activeChartType && <activeChartType.icon className="h-3.5 w-3.5" />}
                 {activeChartType?.label}
               </button>
               {openMenu === "chartType" && (
-                <div className="absolute left-0 top-full z-40 mt-1 w-40 rounded-xl border border-border bg-[#14120e] p-1.5 shadow-2xl">
+                <div className="absolute left-0 top-full z-40 mt-1 w-40 rounded-xl border border-border bg-popover p-1.5 shadow-2xl">
                   {CHART_TYPES.map((t) => {
                     const Icon = t.icon;
                     return (
@@ -1192,8 +1426,8 @@ export function ChartWorkspace({
                         className={cn(
                           "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
                           chartType === t.id
-                            ? "bg-[#d9a441]/10 text-[#d9a441]"
-                            : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                            ? "bg-primary/10 text-primary"
+                            : "text-muted-foreground hover:bg-accent hover:text-foreground"
                         )}
                       >
                         <Icon className="h-3.5 w-3.5" />
@@ -1213,10 +1447,10 @@ export function ChartWorkspace({
                 onClick={() => setBars(range.bars)}
                 aria-pressed={bars === range.bars}
                 className={cn(
-                  "rounded-md px-2 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors",
+                  "rounded-md px-2 py-1 font-mono text-xs uppercase transition-colors",
                   bars === range.bars
-                    ? "bg-white/[0.07] text-foreground"
-                    : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                    ? "bg-muted text-foreground"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
                 {range.label}
@@ -1227,9 +1461,9 @@ export function ChartWorkspace({
             {drawingSettingsVisible && (
               <>
                 <span className="mx-1.5 h-4 w-px bg-border" />
-                <div data-menu-root className="flex items-center gap-1 rounded-md bg-white/[0.03] px-1.5 py-0.5">
+                <div data-menu-root className="flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5">
                   <label
-                    className="relative h-4 w-4 shrink-0 cursor-pointer rounded-full border-2 border-white/30"
+                    className="relative h-4 w-4 shrink-0 cursor-pointer rounded-full border-2 border-border"
                     style={{ backgroundColor: color }}
                     title="Pick any colour"
                   >
@@ -1256,14 +1490,14 @@ export function ChartWorkspace({
                       className={cn(
                         "flex h-6 w-7 items-center justify-center rounded-md transition-colors",
                         openMenu === "toolWidth"
-                          ? "bg-white/[0.1] text-foreground"
-                          : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                          ? "bg-muted text-foreground"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
                       )}
                     >
                       {widthSample(lineWidth)}
                     </button>
                     {openMenu === "toolWidth" && (
-                      <div className="absolute left-0 top-full z-40 mt-1 w-20 rounded-xl border border-border bg-[#14120e] p-1 shadow-2xl">
+                      <div className="absolute left-0 top-full z-40 mt-1 w-20 rounded-xl border border-border bg-popover p-1 shadow-2xl">
                         {DRAWING_WIDTHS.map((w) => (
                           <button
                             key={w}
@@ -1277,8 +1511,8 @@ export function ChartWorkspace({
                             className={cn(
                               "flex w-full items-center justify-center rounded-md py-1.5 transition-colors",
                               lineWidth === w
-                                ? "bg-white/[0.08] text-foreground"
-                                : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                                ? "bg-muted text-foreground"
+                                : "text-muted-foreground hover:bg-accent hover:text-foreground"
                             )}
                           >
                             {widthSample(w)}
@@ -1296,16 +1530,16 @@ export function ChartWorkspace({
                       aria-label="Line style"
                       title={`${activeStrokeStyle?.label} line`}
                       className={cn(
-                        "rounded-md px-1.5 py-1 font-mono text-[10px] leading-4 transition-colors",
+                        "rounded-md px-1.5 py-1 font-mono text-xs leading-4 transition-colors",
                         openMenu === "toolStyle"
-                          ? "bg-white/[0.1] text-foreground"
-                          : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                          ? "bg-muted text-foreground"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
                       )}
                     >
                       {STROKE_STYLES.find((s) => s.id === (selected?.style ?? lineStyle))?.glyph}
                     </button>
                     {openMenu === "toolStyle" && (
-                      <div className="absolute left-0 top-full z-40 mt-1 w-24 rounded-xl border border-border bg-[#14120e] p-1 shadow-2xl">
+                      <div className="absolute left-0 top-full z-40 mt-1 w-24 rounded-xl border border-border bg-popover p-1 shadow-2xl">
                         {STROKE_STYLES.map((s) => (
                           <button
                             key={s.id}
@@ -1316,10 +1550,10 @@ export function ChartWorkspace({
                               setOpenMenu(null);
                             }}
                             className={cn(
-                              "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-[10px] transition-colors",
+                              "flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-xs transition-colors",
                               lineStyle === s.id
-                                ? "bg-white/[0.08] text-foreground"
-                                : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                                ? "bg-muted text-foreground"
+                                : "text-muted-foreground hover:bg-accent hover:text-foreground"
                             )}
                           >
                             <span className="font-mono">{s.glyph}</span>
@@ -1342,7 +1576,7 @@ export function ChartWorkspace({
               disabled={!canUndo}
               title="Undo (Ctrl+Z)"
               aria-label="Undo last drawing"
-              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground disabled:opacity-30"
+              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
             >
               <Undo2 className="h-3.5 w-3.5" />
             </button>
@@ -1352,7 +1586,7 @@ export function ChartWorkspace({
               disabled={!canRedo}
               title="Redo (Ctrl+Y)"
               aria-label="Redo drawing"
-              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground disabled:opacity-30"
+              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
             >
               <Redo2 className="h-3.5 w-3.5" />
             </button>
@@ -1367,10 +1601,10 @@ export function ChartWorkspace({
               title="Logarithmic price scale"
               aria-label="Logarithmic price scale"
               className={cn(
-                "rounded-md px-2 py-1 font-mono text-[10px] uppercase tracking-wider transition-colors",
+                "rounded-md px-2 py-1 font-mono text-xs uppercase transition-colors",
                 scaleMode === "log"
-                  ? "bg-[#d9a441]/15 text-[#d9a441]"
-                  : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                  ? "bg-primary/15 text-primary"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
               )}
             >
               log
@@ -1382,10 +1616,10 @@ export function ChartWorkspace({
               title="Percent price scale"
               aria-label="Percent price scale"
               className={cn(
-                "rounded-md px-2 py-1 font-mono text-[10px] tracking-wider transition-colors",
+                "rounded-md px-2 py-1 font-mono text-xs transition-colors",
                 scaleMode === "percent"
-                  ? "bg-[#d9a441]/15 text-[#d9a441]"
-                  : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                  ? "bg-primary/15 text-primary"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
               )}
             >
               %
@@ -1395,7 +1629,7 @@ export function ChartWorkspace({
               onClick={() => chartHandle.current?.exportImage()}
               title="Save chart snapshot"
               aria-label="Save chart snapshot"
-              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <IconCamera className="h-3.5 w-3.5" />
             </button>
@@ -1408,18 +1642,24 @@ export function ChartWorkspace({
               className={cn(
                 "rounded-md p-1.5 transition-colors",
                 replay
-                  ? "bg-[#d9a441]/15 text-[#d9a441]"
-                  : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                  ? "bg-primary/15 text-primary"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
               )}
             >
-              <FastForward className="h-3.5 w-3.5" />
+              <IconReplay className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
               onClick={toggleFullscreen}
-              title="Fullscreen"
-              aria-label="Fullscreen"
-              className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+              title={maximised ? "Exit fullscreen" : "Fullscreen"}
+              aria-label={maximised ? "Exit fullscreen" : "Fullscreen"}
+              aria-pressed={maximised}
+              className={cn(
+                "rounded-md p-1.5 transition-colors",
+                maximised
+                  ? "bg-primary/15 text-primary"
+                  : "text-muted-foreground hover:bg-accent hover:text-foreground"
+              )}
             >
               <IconFullscreen className="h-3.5 w-3.5" />
             </button>
@@ -1433,24 +1673,37 @@ export function ChartWorkspace({
                 className={cn(
                   "rounded-md p-1.5 transition-colors",
                   openMenu === "chartSettings"
-                    ? "bg-[#d9a441]/15 text-[#d9a441]"
-                    : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
                 <Settings2 className="h-3.5 w-3.5" />
               </button>
               {openMenu === "chartSettings" && (
-                <div className="absolute right-0 top-full z-40 mt-1 w-48 rounded-xl border border-border bg-[#14120e] p-3 shadow-2xl">
-                  <p className="eyebrow mb-2">Chart settings</p>
-                  <label className="flex cursor-pointer items-center gap-2 text-[11px] text-muted-foreground">
+                <div className="popover-surface absolute right-0 top-full z-40 mt-1 w-56 rounded-xl p-3">
+                  <p className="label mb-2">Chart settings</p>
+                  <label className="flex cursor-pointer items-center gap-2 text-[13px] text-foreground">
                     <input
                       type="checkbox"
                       checked={gridVisible}
                       onChange={(event) => setGridVisible(event.target.checked)}
-                      className="accent-[#d9a441]"
+                      className="accent-primary"
                     />
                     Grid lines
                   </label>
+                  <p className="label mb-1.5 mt-3 border-t border-border pt-3">Keyboard</p>
+                  <dl className="space-y-1 text-xs text-muted-foreground">
+                    {SHORTCUTS.map(([keys, action]) => (
+                      <div key={keys} className="flex items-center justify-between gap-3">
+                        <dt>{action}</dt>
+                        <dd className="shrink-0">
+                          <kbd className="rounded border border-border bg-muted px-1.5 py-px font-mono text-xs whitespace-nowrap text-foreground">
+                            {keys}
+                          </kbd>
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
                 </div>
               )}
             </div>
@@ -1462,22 +1715,22 @@ export function ChartWorkspace({
                 aria-expanded={openMenu === "alerts"}
                 aria-label="Alerts"
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md px-2 py-1 text-[10px] uppercase tracking-wider transition-colors",
+                  "flex items-center gap-1.5 rounded-md px-2 py-1 text-xs uppercase transition-colors",
                   openMenu === "alerts"
-                    ? "bg-[#d9a441]/15 text-[#d9a441]"
-                    : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
-                <Bell className="h-3 w-3" />
-                <span className="rounded bg-white/[0.08] px-1 text-[9px] text-foreground/80">
+                <IconAlertBell className="h-3.5 w-3.5" />
+                <span className="rounded bg-muted px-1 text-xs text-foreground/80">
                   {symbolAlerts.length}
                 </span>
               </button>
               {openMenu === "alerts" && (
-                <div className="absolute right-0 top-full z-40 mt-1 w-72 rounded-xl border border-border bg-[#14120e] p-3 shadow-2xl">
-                  <p className="eyebrow mb-2">Alerts · {signal.symbol}</p>
+                <div className="absolute right-0 top-full z-40 mt-1 w-72 rounded-xl border border-border bg-popover p-3 shadow-2xl">
+                  <p className="label mb-2">Alerts · {signal.symbol}</p>
                   {symbolAlerts.length === 0 ? (
-                    <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    <p className="text-xs leading-relaxed text-muted-foreground">
                       No alerts yet. Pick the bell tool and click a price to arm
                       one — it rings once when crossed.
                     </p>
@@ -1486,24 +1739,24 @@ export function ChartWorkspace({
                       {symbolAlerts.map((alert) => (
                         <li
                           key={alert.id}
-                          className="group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-white/[0.03]"
+                          className="group flex items-center gap-2 rounded-lg px-2 py-1.5 hover:bg-accent"
                         >
                           <span
                             className={cn(
                               "h-1.5 w-1.5 shrink-0 rounded-full",
-                              alert.triggeredAt ? "bg-muted-foreground" : "bg-[#d9a441]"
+                              alert.triggeredAt ? "bg-muted-foreground" : "bg-primary"
                             )}
                           />
-                          <span className="font-mono text-[11px] text-foreground/90">
+                          <span className="font-mono text-xs text-foreground/90">
                             {formatPrice(alert.price)}
                           </span>
-                          <span className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                          <span className="text-xs uppercase text-muted-foreground">
                             {alert.triggeredAt ? "fired" : "armed"}
                           </span>
                           {alert.triggeredAt && (
                             <button
                               onClick={() => rearm(alert.id)}
-                              className="text-[10px] text-[#d9a441] hover:underline"
+                              className="text-xs text-primary hover:underline"
                             >
                               re-arm
                             </button>
@@ -1511,9 +1764,9 @@ export function ChartWorkspace({
                           <button
                             onClick={() => removeAlert(alert.id)}
                             aria-label="Delete alert"
-                            className="ml-auto rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:text-red-400 group-hover:opacity-100"
+                            className="ml-auto rounded p-1 text-muted-foreground opacity-0 transition-opacity hover:text-loss group-hover:opacity-100"
                           >
-                            <Trash2 className="h-3 w-3" />
+                            <IconTrash className="h-3 w-3" />
                           </button>
                         </li>
                       ))}
@@ -1530,20 +1783,20 @@ export function ChartWorkspace({
                 aria-expanded={openMenu === "indicators"}
                 aria-label="Indicator settings"
                 className={cn(
-                  "flex items-center gap-1.5 rounded-md px-2 py-1 text-[11px] leading-none transition-colors",
+                  "flex items-center gap-1.5 rounded-md px-2 py-1 text-xs leading-none transition-colors",
                   openMenu === "indicators"
-                    ? "bg-[#d9a441]/15 text-[#d9a441]"
-                    : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                    ? "bg-primary/15 text-primary"
+                    : "text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
                 <span className="font-serif italic">ƒx</span>
-                <span className="rounded bg-white/[0.08] px-1 text-[9px] text-foreground/80">
+                <span className="rounded bg-muted px-1 text-xs text-foreground/80">
                   {indicators.length}
                 </span>
               </button>
               {openMenu === "indicators" && (
-                <div className="absolute right-0 top-full z-40 mt-1 w-72 rounded-xl border border-border bg-[#14120e] p-3 shadow-2xl">
-                  <p className="eyebrow mb-2">Indicators</p>
+                <div className="absolute right-0 top-full z-40 mt-1 w-72 rounded-xl border border-border bg-popover p-3 shadow-2xl">
+                  <p className="label mb-2">Indicators</p>
                   <ul className="space-y-1.5">
                     {indicators.map((ind) => (
                       <li key={ind.id} className="flex items-center gap-2">
@@ -1560,14 +1813,14 @@ export function ChartWorkspace({
                           }
                           title="Cycle colour"
                           aria-label="Cycle indicator colour"
-                          className="h-3.5 w-3.5 shrink-0 rounded-full border border-white/20"
+                          className="h-3.5 w-3.5 shrink-0 rounded-full border border-border"
                           style={{ backgroundColor: ind.color }}
                         />
-                        <span className="w-16 shrink-0 truncate font-mono text-[10px] uppercase text-muted-foreground">
+                        <span className="w-16 shrink-0 truncate font-mono text-xs uppercase text-muted-foreground">
                           {ind.kind}
                         </span>
                         {ind.kind === "volume" || ind.kind === "macd" ? (
-                          <span className="flex-1 text-[10px] text-muted-foreground">
+                          <span className="flex-1 text-xs text-muted-foreground">
                             {ind.kind === "macd" ? "12, 26, 9" : "price pane"}
                           </span>
                         ) : ind.kind === "supertrend" ? (
@@ -1584,7 +1837,7 @@ export function ChartWorkspace({
                               }
                               aria-label="supertrend atr period"
                               title="ATR period"
-                              className="w-12 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-foreground focus:border-[#d9a441]/50 focus:outline-none"
+                              className="w-12 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-xs text-foreground focus:border-primary/50 focus:outline-none"
                             />
                             <input
                               type="number"
@@ -1599,7 +1852,7 @@ export function ChartWorkspace({
                               }
                               aria-label="supertrend multiplier"
                               title="ATR multiplier"
-                              className="w-12 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-foreground focus:border-[#d9a441]/50 focus:outline-none"
+                              className="w-12 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-xs text-foreground focus:border-primary/50 focus:outline-none"
                             />
                           </>
                         ) : (
@@ -1614,14 +1867,14 @@ export function ChartWorkspace({
                               })
                             }
                             aria-label={`${ind.kind} period`}
-                            className="w-14 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-foreground focus:border-[#d9a441]/50 focus:outline-none"
+                            className="w-14 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-xs text-foreground focus:border-primary/50 focus:outline-none"
                           />
                         )}
                         <button
                           type="button"
                           onClick={() => removeIndicator(ind.id)}
                           aria-label={`Remove ${indicatorLabel(ind)}`}
-                          className="ml-auto rounded p-1 text-muted-foreground hover:text-red-400"
+                          className="ml-auto rounded p-1 text-muted-foreground hover:text-loss"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -1634,9 +1887,9 @@ export function ChartWorkspace({
                         key={kind}
                         type="button"
                         onClick={() => addIndicator(newIndicator(kind, indicators))}
-                        className="flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 font-mono text-[10px] uppercase text-muted-foreground transition-colors hover:border-[#d9a441]/40 hover:text-foreground"
+                        className="flex items-center gap-1 rounded-md border border-border px-1.5 py-0.5 font-mono text-xs uppercase text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
                       >
-                        <span className="text-[9px] leading-none">＋</span>
+                        <span className="text-xs leading-none">＋</span>
                         {kind}
                       </button>
                     ))}
@@ -1659,11 +1912,11 @@ export function ChartWorkspace({
                 data-menu-root title="Drag to move · edit the selected mark"
                 style={objPos ? { left: objPos.x, top: objPos.y } : undefined}
                 className={cn(
-                  "absolute z-30 flex max-w-[95%] flex-wrap touch-none select-none items-center gap-1 rounded-xl border border-border bg-[#14120e]/95 px-2 py-1.5 shadow-2xl backdrop-blur",
+                  "absolute z-30 flex max-w-[95%] flex-wrap touch-none select-none items-center gap-1 rounded-xl border border-border bg-popover/95 px-2 py-1.5 shadow-2xl backdrop-blur",
                   objPos ? "" : "left-1/2 top-2 -translate-x-1/2"
                 )}
               >
-                <span className="mr-1 max-w-24 shrink-0 truncate px-1 font-mono text-[10px] uppercase tracking-wider text-[#d9a441]">
+                <span className="mr-1 max-w-24 shrink-0 truncate px-1 font-mono text-xs uppercase text-primary">
                   {drawingLabel(selected)}
                 </span>
 
@@ -1676,16 +1929,16 @@ export function ChartWorkspace({
                       aria-label="Text size"
                       title="Text size"
                       className={cn(
-                        "rounded-md px-1.5 py-1 font-mono text-[10px] leading-4 transition-colors",
+                        "rounded-md px-1.5 py-1 font-mono text-xs leading-4 transition-colors",
                         openMenu === "textSize"
-                          ? "bg-white/[0.1] text-foreground"
-                          : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                          ? "bg-muted text-foreground"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
                       )}
                     >
                       {selected.fontSize ?? (selected.type === "note" ? 12 : 14)}px
                     </button>
                     {openMenu === "textSize" && (
-                      <div className="absolute left-0 top-full z-40 mt-2 w-16 rounded-xl border border-border bg-[#14120e] p-1 shadow-2xl">
+                      <div className="absolute left-0 top-full z-40 mt-2 w-16 rounded-xl border border-border bg-popover p-1 shadow-2xl">
                         {[11, 12, 14, 18, 24].map((size) => (
                           <button
                             key={size}
@@ -1695,10 +1948,10 @@ export function ChartWorkspace({
                               setOpenMenu(null);
                             }}
                             className={cn(
-                              "flex w-full items-center justify-center rounded-md py-1 font-mono text-[10px] transition-colors",
+                              "flex w-full items-center justify-center rounded-md py-1 font-mono text-xs transition-colors",
                               (selected.fontSize ?? (selected.type === "note" ? 12 : 14)) === size
-                                ? "bg-white/[0.08] text-foreground"
-                                : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                                ? "bg-muted text-foreground"
+                                : "text-muted-foreground hover:bg-accent hover:text-foreground"
                             )}
                           >
                             {size}
@@ -1719,12 +1972,12 @@ export function ChartWorkspace({
                     }
                     placeholder="Label"
                     aria-label="Annotation text"
-                    className="w-28 shrink-0 cursor-text rounded border border-border bg-transparent px-1.5 py-0.5 text-[11px] focus:border-[#d9a441]/50 focus:outline-none"
+                    className="w-28 shrink-0 cursor-text rounded border border-border bg-transparent px-1.5 py-0.5 text-xs focus:border-primary/50 focus:outline-none"
                   />
                 )}
 
                 <label
-                  className="relative h-4 w-4 shrink-0 cursor-pointer rounded-full border-2 border-white/30"
+                  className="relative h-4 w-4 shrink-0 cursor-pointer rounded-full border-2 border-border"
                   style={{ backgroundColor: selected.color }}
                   title="Pick any colour"
                 >
@@ -1753,14 +2006,14 @@ export function ChartWorkspace({
                     className={cn(
                       "flex h-6 w-7 items-center justify-center rounded-md transition-colors",
                       openMenu === "objWidth"
-                        ? "bg-white/[0.1] text-foreground"
-                        : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                        ? "bg-muted text-foreground"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground"
                     )}
                   >
                     {widthSample(selected.width)}
                   </button>
                   {openMenu === "objWidth" && (
-                    <div className="absolute left-0 top-full z-40 mt-2 w-20 rounded-xl border border-border bg-[#14120e] p-1 shadow-2xl">
+                    <div className="absolute left-0 top-full z-40 mt-2 w-20 rounded-xl border border-border bg-popover p-1 shadow-2xl">
                       {DRAWING_WIDTHS.map((w) => (
                         <button
                           key={w}
@@ -1773,8 +2026,8 @@ export function ChartWorkspace({
                           className={cn(
                             "flex w-full items-center justify-center rounded-md py-1.5 transition-colors",
                             selected.width === w
-                              ? "bg-white/[0.08] text-foreground"
-                              : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
+                              ? "bg-muted text-foreground"
+                              : "text-muted-foreground hover:bg-accent hover:text-foreground"
                           )}
                         >
                           {widthSample(w)}
@@ -1797,7 +2050,7 @@ export function ChartWorkspace({
                   }
                   aria-label={`Line style ${selected.style}`}
                   title={`Line style: ${selected.style} — click to change`}
-                  className="shrink-0 rounded-md px-1.5 py-1 font-mono text-[10px] leading-4 text-muted-foreground transition-colors hover:bg-white/[0.06] hover:text-foreground"
+                  className="shrink-0 rounded-md px-1.5 py-1 font-mono text-xs leading-4 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
                   {STROKE_STYLES.find((s) => s.id === (selected?.style ?? lineStyle))?.glyph}
                 </button>
@@ -1817,24 +2070,24 @@ export function ChartWorkspace({
                       className={cn(
                         "flex h-6 w-7 shrink-0 items-center justify-center rounded-md transition-colors",
                         openMenu === "objFill"
-                          ? "bg-white/[0.1] text-foreground"
-                          : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                          ? "bg-muted text-foreground"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
                       )}
                     >
                       <PaintBucket className="h-3.5 w-3.5" />
                     </button>
                     {openMenu === "objFill" && (
-                      <div className="absolute left-0 top-full z-40 mt-2 w-48 rounded-xl border border-border bg-[#14120e] p-3 shadow-2xl">
-                        <p className="eyebrow mb-2">Background</p>
+                      <div className="absolute left-0 top-full z-40 mt-2 w-48 rounded-xl border border-border bg-popover p-3 shadow-2xl">
+                        <p className="label mb-2">Background</p>
                         <label
                           className="mb-3 flex h-7 w-full cursor-pointer items-center gap-2 rounded-md border border-border px-2"
                           title="Pick any colour"
                         >
                           <span
-                            className="h-4 w-4 shrink-0 rounded-full border border-white/25"
+                            className="h-4 w-4 shrink-0 rounded-full border border-border"
                             style={{ backgroundColor: selected.fillColor ?? selected.color }}
                           />
-                          <span className="flex-1 font-mono text-[10px] uppercase text-muted-foreground">
+                          <span className="flex-1 font-mono text-xs uppercase text-muted-foreground">
                             Fill colour
                           </span>
                           <input
@@ -1848,7 +2101,7 @@ export function ChartWorkspace({
                           />
                         </label>
                         <div className="flex items-center gap-2">
-                          <span className="w-8 text-[10px] text-muted-foreground">Fill</span>
+                          <span className="w-8 text-xs text-muted-foreground">Fill</span>
                           <input
                             type="range"
                             min={0}
@@ -1860,9 +2113,9 @@ export function ChartWorkspace({
                               })
                             }
                             aria-label="Background opacity"
-                            className="flex-1 accent-[#d9a441]"
+                            className="flex-1 accent-primary"
                           />
-                          <span className="w-9 text-right font-mono text-[10px] text-foreground/80">
+                          <span className="w-9 text-right font-mono text-xs text-foreground/80">
                             {Math.round((selected.fillOpacity ?? 0.18) * 100)}%
                           </span>
                         </div>
@@ -1883,38 +2136,38 @@ export function ChartWorkspace({
                       className={cn(
                         "flex h-6 w-7 shrink-0 items-center justify-center rounded-md transition-colors",
                         openMenu === "objFib"
-                          ? "bg-white/[0.1] text-foreground"
-                          : "text-muted-foreground hover:bg-white/[0.06] hover:text-foreground"
+                          ? "bg-muted text-foreground"
+                          : "text-muted-foreground hover:bg-accent hover:text-foreground"
                       )}
                     >
                       <Settings2 className="h-3.5 w-3.5" />
                     </button>
                     {openMenu === "objFib" && (
-                      <div className="absolute left-0 top-full z-40 mt-2 w-60 rounded-xl border border-border bg-[#14120e] p-3 shadow-2xl">
-                        <p className="eyebrow mb-2">Fib settings</p>
-                        <label className="mb-1 flex cursor-pointer items-center gap-2 text-[11px] text-muted-foreground">
+                      <div className="absolute left-0 top-full z-40 mt-2 w-60 rounded-xl border border-border bg-popover p-3 shadow-2xl">
+                        <p className="label mb-2">Fib settings</p>
+                        <label className="mb-1 flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                           <input
                             type="checkbox"
                             checked={selected.showFills !== false}
                             onChange={(event) =>
                               updateSelected({ showFills: event.target.checked })
                             }
-                            className="accent-[#d9a441]"
+                            className="accent-primary"
                           />
                           Background fills
                         </label>
-                        <label className="mb-2 flex cursor-pointer items-center gap-2 text-[11px] text-muted-foreground">
+                        <label className="mb-2 flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
                           <input
                             type="checkbox"
                             checked={selected.extendRight === true}
                             onChange={(event) =>
                               updateSelected({ extendRight: event.target.checked })
                             }
-                            className="accent-[#d9a441]"
+                            className="accent-primary"
                           />
                           Extend levels right
                         </label>
-                        <p className="eyebrow mb-1">Levels</p>
+                        <p className="label mb-1">Levels</p>
                         <ul className="space-y-1">
                           {(selected.levels ?? defaultFibLevels()).map((lv, i) => (
                             <li key={i} className="flex items-center gap-2">
@@ -1929,7 +2182,7 @@ export function ChartWorkspace({
                                   setFibLevels(levels);
                                 }}
                                 aria-label={`Show level ${lv.ratio}`}
-                                className="accent-[#d9a441]"
+                                className="accent-primary"
                               />
                               <button
                                 type="button"
@@ -1947,7 +2200,7 @@ export function ChartWorkspace({
                                 }}
                                 aria-label={`Colour for level ${lv.ratio}`}
                                 title="Cycle level colour"
-                                className="h-3 w-3 shrink-0 rounded-full border border-white/25"
+                                className="h-3 w-3 shrink-0 rounded-full border border-border"
                                 style={{ backgroundColor: lv.color ?? selected.color }}
                               />
                               <input
@@ -1965,7 +2218,7 @@ export function ChartWorkspace({
                                   setFibLevels(levels);
                                 }}
                                 aria-label={`Ratio for level ${i}`}
-                                className="w-20 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-[10px] text-foreground focus:border-[#d9a441]/50 focus:outline-none"
+                                className="w-20 rounded border border-border bg-transparent px-1.5 py-0.5 font-mono text-xs text-foreground focus:border-primary/50 focus:outline-none"
                               />
                             </li>
                           ))}
@@ -1973,7 +2226,7 @@ export function ChartWorkspace({
                         <button
                           type="button"
                           onClick={() => setFibLevels(defaultFibLevels())}
-                          className="mt-2 text-[10px] text-[#d9a441] hover:underline"
+                          className="mt-2 text-xs text-primary hover:underline"
                         >
                           Reset levels
                         </button>
@@ -1989,7 +2242,7 @@ export function ChartWorkspace({
                   onClick={() => chartHandle.current?.duplicateDrawing(selected.id)}
                   aria-label="Duplicate annotation"
                   title="Duplicate"
-                  className="shrink-0 rounded p-1 text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                  className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                 >
                   <Copy className="h-3.5 w-3.5" />
                 </button>
@@ -2003,9 +2256,9 @@ export function ChartWorkspace({
                   aria-label={selected.locked ? "Unlock annotation" : "Lock annotation"}
                   title={selected.locked ? "Unlock" : "Lock"}
                   className={cn(
-                    "shrink-0 rounded p-1 hover:bg-white/5",
+                    "shrink-0 rounded p-1 hover:bg-accent",
                     selected.locked
-                      ? "text-[#d9a441]"
+                      ? "text-primary"
                       : "text-muted-foreground hover:text-foreground"
                   )}
                 >
@@ -2021,11 +2274,12 @@ export function ChartWorkspace({
                     chartHandle.current?.removeDrawing(selected.id);
                     setSelectedId(null);
                   }}
+                  disabled={selected.locked}
                   aria-label="Delete annotation"
-                  title="Delete"
-                  className="shrink-0 rounded p-1 text-muted-foreground hover:bg-red-500/10 hover:text-red-400"
+                  title={selected.locked ? "Unlock to delete" : "Delete"}
+                  className="shrink-0 rounded p-1 text-muted-foreground hover:bg-loss/10 hover:text-loss disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-muted-foreground"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <IconTrash className="h-3.5 w-3.5" />
                 </button>
               </div>
             )}
@@ -2037,9 +2291,9 @@ export function ChartWorkspace({
               priority
               visibleBars={RANGE_VISIBLE[bars] ?? bars}
               height="full"
-              entry={signal.price}
-              stop={signal.initial_stop ?? signal.sl ?? null}
               marker={marker}
+              revealSignal={revealSignal}
+              onAlertChange={(id, price) => updateAlert(id, { price })}
               indicators={indicators}
               chartType={chartType}
               priceScaleMode={scaleMode}
@@ -2059,10 +2313,7 @@ export function ChartWorkspace({
               selectedId={selectedId}
               onSelect={setSelectedId}
               onToolChange={setTool}
-              onAlertCreate={(price) => {
-                setAlertDraft({ price });
-                setAlertDirection("cross");
-              }}
+              onAlertCreate={openAlert}
               onContextMenu={setContextMenu}
               onEditDrawing={openDrawingEditor}
               onReplayState={onReplayState}
@@ -2077,7 +2328,7 @@ export function ChartWorkspace({
             />
             {/* Replay control bar — step, play, seek, exit */}
             {replay && (
-              <div className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-xl border border-border bg-[#14120e]/95 px-2.5 py-1.5 shadow-2xl backdrop-blur">
+              <div className="absolute bottom-3 left-1/2 z-30 flex -translate-x-1/2 items-center gap-1.5 rounded-xl border border-border bg-popover/95 px-2.5 py-1.5 shadow-2xl backdrop-blur">
                 <button
                   type="button"
                   onClick={() => {
@@ -2086,7 +2337,7 @@ export function ChartWorkspace({
                   }}
                   aria-label="Exit replay"
                   title="Exit replay"
-                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
                   <X className="h-3.5 w-3.5" />
                 </button>
@@ -2097,7 +2348,7 @@ export function ChartWorkspace({
                   disabled={replay.index <= 1}
                   aria-label="Step back"
                   title="Step back one bar"
-                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground disabled:opacity-30"
+                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
                 >
                   <StepBack className="h-3.5 w-3.5" />
                 </button>
@@ -2114,7 +2365,7 @@ export function ChartWorkspace({
                   }}
                   aria-label={playing ? "Pause" : "Play"}
                   title={playing ? "Pause" : "Play"}
-                  className="flex h-7 w-7 items-center justify-center rounded-md bg-[#d9a441]/15 text-[#d9a441] transition-colors hover:bg-[#d9a441]/25"
+                  className="flex h-7 w-7 items-center justify-center rounded-md bg-primary/15 text-primary transition-colors hover:bg-primary/25"
                 >
                   {playing ? (
                     <Pause className="h-3.5 w-3.5" />
@@ -2128,20 +2379,20 @@ export function ChartWorkspace({
                   disabled={replay.index >= replay.total}
                   aria-label="Step forward"
                   title="Step forward one bar"
-                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground disabled:opacity-30"
+                  className="rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-30"
                 >
                   <StepForward className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() =>
-                    setSpeedIdx((i) => (i + 1) % replaySpeeds.length)
+                    setSpeedIdx((i) => (i + 1) % REPLAY_SPEEDS.length)
                   }
                   aria-label="Playback speed"
                   title="Playback speed"
-                  className="rounded-md px-1.5 py-1 font-mono text-[10px] text-muted-foreground transition-colors hover:bg-white/5 hover:text-foreground"
+                  className="rounded-md px-1.5 py-1 font-mono text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 >
-                  {replaySpeeds[speedIdx].label}
+                  {REPLAY_SPEEDS[speedIdx].label}
                 </button>
                 <span className="mx-0.5 h-4 w-px bg-border" />
                 <input
@@ -2153,9 +2404,9 @@ export function ChartWorkspace({
                     chartHandle.current?.replaySeek(Number(event.target.value))
                   }
                   aria-label="Replay position"
-                  className="w-36 accent-[#d9a441]"
+                  className="w-36 accent-primary"
                 />
-                <span className="font-mono text-[10px] text-muted-foreground">
+                <span className="font-mono text-xs text-muted-foreground">
                   {replay.index}/{replay.total}
                 </span>
               </div>
@@ -2173,7 +2424,7 @@ export function ChartWorkspace({
                 title="Favourite tools — drag to reposition"
                 style={favPos ? { left: favPos.x, top: favPos.y } : undefined}
                 className={cn(
-                  "absolute z-30 flex touch-none select-none items-center gap-0.5 rounded-xl border border-border bg-[#14120e]/95 p-1 shadow-2xl backdrop-blur",
+                  "absolute z-30 flex touch-none select-none items-center gap-0.5 rounded-xl border border-border bg-popover/95 p-1 shadow-2xl backdrop-blur",
                   favPos ? "" : "left-16 top-2"
                 )}
               >
@@ -2198,8 +2449,8 @@ export function ChartWorkspace({
                           className={cn(
                             "flex h-8 w-8 items-center justify-center rounded-lg transition-colors",
                             active
-                              ? "bg-[#d9a441]/15 text-[#d9a441]"
-                              : "text-muted-foreground hover:bg-white/5 hover:text-foreground"
+                              ? "bg-primary/15 text-primary"
+                              : "text-muted-foreground hover:bg-accent hover:text-foreground"
                           )}
                         >
                           <Icon className="h-4 w-4" />
@@ -2212,7 +2463,7 @@ export function ChartWorkspace({
                             event.stopPropagation();
                             toggleFav(t.id);
                           }}
-                          className="absolute -right-1 -top-1 hidden rounded-full border border-border bg-[#14120e] p-px text-muted-foreground transition-colors hover:text-red-400 group-hover:block"
+                          className="absolute -right-1 -top-1 hidden rounded-full border border-border bg-popover p-px text-muted-foreground transition-colors hover:text-loss group-hover:block"
                         >
                           <X className="h-2 w-2" />
                         </span>
@@ -2224,71 +2475,96 @@ export function ChartWorkspace({
 
             {/* Alert creation dialog — pick direction before it arms */}
             {alertDraft && (
-              <div data-menu-root className="absolute left-1/2 top-4 z-40 w-64 -translate-x-1/2 rounded-xl border border-border bg-[#14120e] p-3 shadow-2xl">
-                <p className="eyebrow mb-2">New alert · {signal.symbol}</p>
-                <label className="mb-2 block">
-                  <span className="mb-1 block text-[10px] uppercase tracking-wider text-muted-foreground">
-                    Price
-                  </span>
-                  <input
-                    type="number"
-                    step="any"
-                    value={alertDraft.price}
-                    onChange={(event) =>
-                      setAlertDraft({ price: Number(event.target.value) || 0 })
-                    }
-                    className="w-full rounded border border-border bg-transparent px-2 py-1 font-mono text-xs text-foreground focus:border-[#d9a441]/50 focus:outline-none"
-                  />
-                </label>
-                <p className="mb-1 text-[10px] uppercase tracking-wider text-muted-foreground">
-                  When
-                </p>
-                <div className="mb-3 flex gap-1">
-                  {(
-                    [
-                      ["cross", "Crossing"],
-                      ["above", "Goes above"],
-                      ["below", "Goes below"],
-                    ] as Array<[AlertDirection, string]>
-                  ).map(([dir, label]) => (
-                    <button
-                      key={dir}
-                      type="button"
-                      onClick={() => setAlertDirection(dir)}
+              <div
+                role="dialog"
+                aria-label={`New price alert for ${signal.symbol}`}
+                data-menu-root
+                className="popover-surface absolute top-4 z-40 mx-2 w-[min(20rem,calc(100%-1rem))] rounded-xl p-3 sm:left-1/2 sm:mx-0 sm:-translate-x-1/2"
+              >
+                <p className="label mb-2">New alert · {signal.symbol}</p>
+                <form
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    if (!alertPriceValid) return;
+                    addAlert({
+                      symbol: signal.symbol,
+                      price: parsedAlertPrice,
+                      direction: alertDirection,
+                    });
+                    setAlertDraft(null);
+                  }}
+                >
+                  <label className="block">
+                    <span className="label mb-1 block">Price</span>
+                    <input
+                      ref={alertPriceRef}
+                      type="text"
+                      inputMode="decimal"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={alertPrice}
+                      onChange={(event) => setAlertPrice(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Escape") {
+                          event.stopPropagation();
+                          setAlertDraft(null);
+                        }
+                      }}
+                      aria-invalid={!alertPriceValid}
+                      aria-describedby="alert-price-hint"
                       className={cn(
-                        "flex-1 rounded-md px-1 py-1 text-[10px] transition-colors",
-                        alertDirection === dir
-                          ? "bg-[#d9a441]/15 text-[#d9a441]"
-                          : "text-muted-foreground hover:bg-white/[0.05] hover:text-foreground"
+                        "h-9 w-full rounded-lg border bg-card px-2.5 font-mono text-base text-foreground outline-none transition-colors ease-soft focus:border-ring sm:text-sm",
+                        alertPriceValid ? "border-input" : "border-destructive"
                       )}
+                    />
+                  </label>
+                  <p
+                    id="alert-price-hint"
+                    className={cn("mt-1 text-xs", alertPriceValid ? "text-muted-foreground" : "text-destructive")}
+                  >
+                    {alertPriceHint}
+                  </p>
+                  <fieldset className="mb-3 mt-3">
+                    <legend className="label mb-1">When the price</legend>
+                    <div className="flex gap-1">
+                      {(
+                        [
+                          ["cross", "Crosses"],
+                          ["above", "Goes above"],
+                          ["below", "Goes below"],
+                        ] as Array<[AlertDirection, string]>
+                      ).map(([dir, label]) => (
+                        <button
+                          key={dir}
+                          type="button"
+                          aria-pressed={alertDirection === dir}
+                          onClick={() => setAlertDirection(dir)}
+                          className={cn(
+                            "h-8 flex-1 rounded-md px-2 text-xs font-medium transition-colors ease-soft",
+                            alertDirection === dir
+                              ? "bg-primary/15 text-primary"
+                              : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                          )}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </fieldset>
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      onClick={() => setAlertDraft(null)}
+                      className="flex-1 text-[13px] font-normal"
                     >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setAlertDraft(null)}
-                    className="flex-1 rounded-lg border border-border px-2 py-1.5 text-[11px] text-muted-foreground transition-colors hover:text-foreground"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      addAlert({
-                        symbol: signal.symbol,
-                        price: alertDraft.price,
-                        direction: alertDirection,
-                      });
-                      setAlertDraft(null);
-                    }}
-                    className="flex-1 rounded-lg bg-[#d9a441] px-2 py-1.5 text-[11px] font-bold text-[#141310] transition-opacity hover:opacity-90"
-                  >
-                    Create alert
-                  </button>
-                </div>
+                      Cancel
+                    </Button>
+                    <Button type="submit" disabled={!alertPriceValid} className="flex-1 text-[13px]">
+                      Create alert
+                    </Button>
+                  </div>
+                </form>
               </div>
             )}
 
@@ -2301,7 +2577,7 @@ export function ChartWorkspace({
                   onPointerDown={() => setContextMenu(null)}
                 />
                 <div
-                  className="fixed z-[80] w-48 rounded-xl border border-border bg-[#14120e] p-1.5 shadow-2xl"
+                  className="fixed z-[80] w-48 rounded-xl border border-border bg-popover p-1.5 shadow-2xl"
                   style={{
                     left: Math.min(contextMenu.x, window.innerWidth - 208),
                     top: Math.min(contextMenu.y, window.innerHeight - 150),
@@ -2312,11 +2588,10 @@ export function ChartWorkspace({
                     disabled={contextMenu.price == null}
                     onClick={() => {
                       if (contextMenu.price == null) return;
-                      setAlertDraft({ price: contextMenu.price });
-                      setAlertDirection("cross");
+                      openAlert(contextMenu.price);
                       setContextMenu(null);
                     }}
-                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground disabled:opacity-40"
+                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
                   >
                     Add alert at {contextMenu.price != null ? formatPrice(contextMenu.price) : "—"}
                   </button>
@@ -2329,7 +2604,7 @@ export function ChartWorkspace({
                       }
                       setContextMenu(null);
                     }}
-                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground disabled:opacity-40"
+                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
                   >
                     Copy price
                   </button>
@@ -2340,7 +2615,7 @@ export function ChartWorkspace({
                       setSelectedId(null);
                       setContextMenu(null);
                     }}
-                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground"
+                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     Clear drawings
                   </button>
@@ -2350,7 +2625,7 @@ export function ChartWorkspace({
                       chartHandle.current?.resetView();
                       setContextMenu(null);
                     }}
-                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-white/[0.05] hover:text-foreground"
+                    className="flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                   >
                     Reset view
                   </button>

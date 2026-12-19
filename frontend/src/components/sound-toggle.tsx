@@ -14,16 +14,28 @@ import { isSoundOn, playAlertSound, setSoundOn, unlockAudio } from "@/lib/sound"
  * sound resumes the context, confirms the clock moved, and plays the chime as
  * proof. When the browser still refuses, the button says so instead of leaving
  * the reader guessing.
+ *
+ * `collapsed` drops the label on the narrow desktop rail only; `iconOnly`
+ * drops it everywhere.
  */
-export function SoundToggle({ collapsed = false }: { collapsed?: boolean }) {
+export function SoundToggle({
+  collapsed = false,
+  iconOnly = false,
+}: {
+  collapsed?: boolean;
+  iconOnly?: boolean;
+}) {
   const [on, setOn] = useState(true);
   const [blocked, setBlocked] = useState(false);
   const [checked, setChecked] = useState(false);
 
   // localStorage is client-only: read it after hydration.
   useEffect(() => {
-    setOn(isSoundOn());
-    setChecked(true);
+    const restore = () => {
+      setOn(isSoundOn());
+      setChecked(true);
+    };
+    restore();
   }, []);
 
   const attemptUnlock = async () => {
@@ -65,18 +77,16 @@ export function SoundToggle({ collapsed = false }: { collapsed?: boolean }) {
       aria-pressed={on && !blocked}
       title={label}
       className={cn(
-        "flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-[13px] font-medium text-sidebar-foreground hover:text-foreground hover:bg-sidebar-accent transition-all w-full",
-        collapsed && "justify-center px-2 w-auto"
+        "flex h-9 w-full items-center gap-3 rounded-lg px-3 text-sm font-medium text-sidebar-foreground transition-colors ease-soft hover:bg-sidebar-accent hover:text-foreground",
+        iconOnly && "w-auto justify-center px-0",
+        collapsed && !iconOnly && "lg:justify-center lg:px-0"
       )}
     >
       <Icon
-        className={cn(
-          "w-[18px] h-[18px] shrink-0",
-          blocked ? "text-red-400" : "text-muted-foreground"
-        )}
+        className={cn("size-[18px] shrink-0", blocked ? "text-loss" : undefined)}
       />
-      {!collapsed && (
-        <span>
+      {!iconOnly && (
+        <span className={cn(collapsed && "lg:hidden")}>
           {blocked ? "Sound blocked" : on ? "Sound on" : "Sound off"}
         </span>
       )}

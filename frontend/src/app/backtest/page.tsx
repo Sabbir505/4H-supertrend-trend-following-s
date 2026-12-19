@@ -1,416 +1,423 @@
 "use client";
 
-import { useState, useEffect, useMemo } from "react";
-import { DashboardLayout } from "@/components/dashboard-layout";
-import { Badge } from "@/components/ui/badge";
 import {
-  Activity,
-  FlaskConical,
-  TrendingUp,
-  RefreshCw,
-  XCircle,
-  CheckCircle2,
-} from "lucide-react";
-import {
-  LineChart,
+  Area,
+  AreaChart,
+  LabelList,
   Line,
+  LineChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
   XAxis,
   YAxis,
-  CartesianGrid,
-  Tooltip,
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-  ReferenceLine,
 } from "recharts";
-import { getBacktestResults, BacktestResults, BacktestWindowMetrics } from "@/lib/api";
-import { Spinner } from "@/components/spinner";
+import { AXIS_TICK, ChartTip, type TipRow } from "@/components/chart-tip";
+import { Tag } from "@/components/chips";
+import { RefreshButton } from "@/components/data-controls";
+import { DashboardLayout } from "@/components/dashboard-layout";
+import { PageHeader, SectionHeading } from "@/components/page-header";
+import { EmptyState, ErrorState, PageLoading } from "@/components/page-states";
+import { Stat, StatGrid } from "@/components/stat";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
+  getBacktestResults,
+  type BacktestWindowMetrics,
+} from "@/lib/api";
+import { useMediaQuery } from "@/lib/use-media-query";
+import { usePolling } from "@/lib/use-polling";
+import { cn } from "@/lib/utils";
 
-const C = {
-  deployed: "#d9a441", // brass - previous round-9 config
-  proposal: "#34d399", // emerald - round-10 live config
-  btc: "#8a857a",      // stone — buy & hold
-  loss: "#f87171",
+const fmt = (v?: number | null, digits = 1, suffix = "") =>
+  v === undefined || v === null ? "—" : `${v > 0 ? "+" : ""}${v.toFixed(digits)}${suffix}`;
+
+const pct = (v?: number | null, digits = 1) => fmt(v, digits, "%");
+
+const axisDate = (iso: string) => {
+  const date = new Date(`${iso}T00:00:00Z`);
+  if (Number.isNaN(date.getTime())) return iso;
+  const month = date.toLocaleDateString("en-US", { month: "short", timeZone: "UTC" });
+  return `${month} ’${String(date.getUTCFullYear()).slice(2)}`;
 };
 
-function SectionHeading({ index, title }: { index: string; title: string }) {
+/** Series of the equity curve, named at the end of each line. */
+const SERIES = [
+  { key: "deployed", name: "Previous (round 9)", color: "var(--primary)" },
+  { key: "proposal", name: "Round-10 live", color: "var(--profit)" },
+  { key: "btc_hold", name: "BTC buy & hold", color: "var(--muted-foreground)" },
+] as const;
+
+/** Name written beside the last point of a line. */
+function EndLabel({
+  x,
+  y,
+  index,
+  last,
+  text,
+  color,
+}: {
+  x?: number | string;
+  y?: number | string;
+  index?: number;
+  last: number;
+  text: string;
+  color: string;
+}) {
+  if (index !== last) return null;
   return (
-    <div className="flex items-center gap-3 mb-4">
-      <span className="eyebrow">{index}</span>
-      <span className="h-px flex-1 bg-border" />
-      <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-    </div>
+    <text
+      x={Number(x) + 8}
+      y={Number(y)}
+      dominantBaseline="middle"
+      fontSize={12}
+      fill={color}
+    >
+      {text}
+    </text>
   );
 }
 
-function fmt(v?: number | null, digits = 1, suffix = ""): string {
-  if (v === undefined || v === null) return "—";
-  return `${v > 0 ? "+" : ""}${v.toFixed(digits)}${suffix}`;
-}
-
-const tooltipStyle = {
-  backgroundColor: "rgba(22, 20, 16, 0.96)",
-  border: "1px solid rgba(236,231,219,0.16)",
-  borderRadius: "12px",
-  color: "#ece7db",
-  fontSize: "12px",
-};
-const tooltipLabelStyle = { color: "#ece7db", fontWeight: 600, marginBottom: 4 };
-const tooltipItemStyle = { color: "#c9c2b2" };
+const WINDOWS = [
+  ["full", "Full 3 years"],
+  ["train", "Train, to Apr 2025"],
+  ["holdout", "Holdout, after Apr 2025"],
+  ["recent", "Recent, since 26 Jul"],
+] as const;
 
 export default function BacktestPage() {
-  const [data, setData] = useState<BacktestResults | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const fetchData = async () => {
-    setLoading(true);
-    try {
-      setData(await getBacktestResults());
-      setError(null);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : "Failed to load");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchData();
-  }, []);
-
-  const full = data?.headline?.full;
-  const hold = data?.headline?.holdout;
-
-  const summary = useMemo(() => {
-    if (!full) return null;
-    return [
-      {
-        label: "Return — 3y OOS",
-        value: fmt(full.ret, 0, "%"),
-        sub: `holdout ${fmt(hold?.ret, 0, "%")} · 2× costs ${fmt(
-          data?.cost_stress?.[1]?.return_pct, 0, "%"
-        )}`,
-        tone: full.ret > 0 ? "good" : "bad",
-      },
-      {
-        label: "Sharpe",
-        value: fmt(full.sharpe, 2),
-        sub: `holdout ${fmt(hold?.sharpe, 2)}`,
-        tone: "good",
-      },
-      {
-        label: "Max drawdown",
-        value: fmt(-full.dd, 1, "%"),
-        sub: `${full.trades.toLocaleString()} trades · WR ${fmt(full.win, 1, "%")}`,
-        tone: "neutral",
-      },
-      {
-        label: "Profit factor",
-        value: fmt(full.pf, 2),
-        sub: `avg ${fmt(full.avg_r, 3)}R per trade`,
-        tone: "neutral",
-      },
-    ];
-  }, [full, hold, data]);
+  const { data, error, loading, refreshing, reload } = usePolling(
+    getBacktestResults,
+    // A research artefact: refreshed by hand, never polled.
+    { enabled: false }
+  );
+  const wide = useMediaQuery("(min-width: 640px)");
 
   if (loading) {
     return (
       <DashboardLayout>
-        <div
-          className="text-3xl text-foreground/40"
-          style={{ fontFamily: "var(--font-display), serif" }}
-        >
-          Backtest
-        </div>
-        <div className="glass rounded-2xl mt-6">
-          <Spinner label="Loading research results…" />
-        </div>
+        <PageLoading title="the backtest" />
       </DashboardLayout>
     );
   }
 
-  if (error || !data) {
+  if (!data) {
     return (
       <DashboardLayout>
-        <div className="flex items-center justify-center min-h-[60vh]">
-          <div className="glass rounded-2xl p-8 text-center max-w-sm">
-            <div className="w-12 h-12 rounded-full bg-red-500/10 border border-red-500/20 flex items-center justify-center mx-auto mb-4">
-              <Activity className="w-5 h-5 text-red-400" />
-            </div>
-            <h3 className="text-foreground font-semibold mb-1">Failed to load</h3>
-            <p className="text-sm text-muted-foreground">{error}</p>
-            <button
-              onClick={fetchData}
-              className="mt-4 px-4 py-2 rounded-lg glass text-xs text-muted-foreground hover:text-foreground"
-            >
-              Retry
-            </button>
-          </div>
-        </div>
+        <ErrorState message={error} onRetry={() => void reload()} />
       </DashboardLayout>
     );
   }
+
+  const full = data.headline.full;
+  const hold = data.headline.holdout;
+  const last = data.equity.length - 1;
+  // The series stores drawdown as a positive depth; plotted below zero it
+  // reads as the hole the account was in.
+  const drawdown = data.drawdown.map((d) => ({ date: d.date, dd: -Math.abs(d.dd) }));
+
+  const headline = [
+    {
+      label: "Return, 3 years out-of-sample",
+      value: pct(full.ret, 0),
+      tone: full.ret > 0 ? "text-profit" : "text-loss",
+      note: `Holdout ${pct(hold?.ret, 0)} · at double costs ${pct(data.cost_stress?.[1]?.return_pct, 0)}`,
+    },
+    { label: "Sharpe ratio", value: fmt(full.sharpe, 2), note: `Holdout ${fmt(hold?.sharpe, 2)}` },
+    {
+      label: "Max drawdown",
+      value: pct(-full.dd, 1),
+      tone: "text-loss",
+      note: `${full.trades.toLocaleString()} trades · win rate ${pct(full.win, 1)}`,
+    },
+    { label: "Profit factor", value: fmt(full.pf, 2), note: `${fmt(full.avg_r, 3)}R per trade on average` },
+  ];
 
   return (
     <DashboardLayout>
       <div className="space-y-8">
-        {/* Header */}
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 animate-fade-in-up">
-          <div>
-            <h1
-              className="text-3xl text-foreground"
-              style={{ fontFamily: "var(--font-display), serif" }}
-            >
-              Backtest
-            </h1>
-            <p className="text-sm text-muted-foreground mt-1">
-              {data.config.name} · 2023-10 → today · ~166 symbols
-            </p>
-          </div>
-          <div className="flex items-center gap-3">
-            <Badge variant="outline" className="text-[10px] border-border text-muted-foreground">
-              refreshed {new Date(data.generated_at).toLocaleDateString()}
-            </Badge>
-            <button
-              onClick={fetchData}
-              className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg glass hover:bg-white/[0.06] transition-all text-xs text-muted-foreground hover:text-foreground"
-            >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Refresh
-            </button>
-          </div>
-        </div>
+        <PageHeader
+          title="Backtest"
+          description={`${data.config.name}, Oct 2023 to today across about 166 symbols with 0.5% risk per trade.`}
+          actions={
+            <>
+              <Tag>Refreshed {new Date(data.generated_at).toLocaleDateString()}</Tag>
+              <RefreshButton onClick={() => void reload()} loading={refreshing} />
+            </>
+          }
+        />
 
-        {/* Headline cards */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-          {summary?.map((s, i) => (
-            <div
-              key={s.label}
-              className={`glass rounded-2xl p-5 animate-fade-in-up opacity-0 stagger-${i + 1}`}
-            >
-              <p className="eyebrow mb-3">{s.label}</p>
-              <p
-                className={`font-mono text-3xl font-semibold mb-1 ${
-                  s.tone === "good"
-                    ? "text-emerald-400"
-                    : s.tone === "bad"
-                      ? "text-red-400"
-                      : "text-foreground"
-                }`}
-              >
-                {s.value}
-              </p>
-              <p className="text-xs text-muted-foreground">{s.sub}</p>
-            </div>
+        <StatGrid cols={4}>
+          {headline.map((item) => (
+            <Stat key={item.label} label={item.label} value={item.value} tone={item.tone} note={item.note} />
           ))}
-        </div>
+        </StatGrid>
 
-        {/* 01 — Equity curve */}
-        <section className="animate-fade-in-up opacity-0 stagger-3">
-          <SectionHeading index="01 — Equity" title="3-year out-of-sample" />
-          <div className="glass rounded-2xl p-5">
-            <p className="text-xs text-muted-foreground mb-4">
-              Previous (round 9) = old deployed config. Round-10 live adds short ATR/ret20 and
-              long range filters plus a 10% disaster cap. Series indexed to 100, 0.5%/0.25%
-              risk per trade. See backtest/ROUND10_REPORT.md.
-            </p>
-            <ResponsiveContainer width="100%" height={340}>
-              <LineChart data={data.equity} margin={{ top: 5, right: 10, bottom: 0, left: -10 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="rgba(236,231,219,0.05)" vertical={false} />
-                <XAxis dataKey="date" stroke="rgba(236,231,219,0.35)" fontSize={11} tickLine={false} axisLine={false} minTickGap={48} />
-                <YAxis stroke="rgba(236,231,219,0.35)" fontSize={11} tickLine={false} axisLine={false} width={56} tickFormatter={(v) => `${v}%`} />
-                <Tooltip contentStyle={tooltipStyle} labelStyle={tooltipLabelStyle} itemStyle={tooltipItemStyle} formatter={(v) => `${Number(v).toFixed(2)}%`} />
-                <ReferenceLine y={100} stroke="rgba(236,231,219,0.15)" />
-                <Line type="monotone" dataKey="deployed" name="Previous (round 9)" stroke={C.deployed} strokeWidth={2} dot={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="proposal" name="Round-10 live" stroke={C.proposal} strokeWidth={1.75} dot={false} isAnimationActive={false} />
-                <Line type="monotone" dataKey="btc_hold" name="BTC buy & hold" stroke={C.btc} strokeWidth={1.5} strokeDasharray="4 4" dot={false} isAnimationActive={false} />
-              </LineChart>
-            </ResponsiveContainer>
-            <div className="flex flex-wrap items-center gap-4 mt-2 text-xs text-muted-foreground">
-              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full" style={{ background: C.deployed }} /> Previous (round 9)</span>
-              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full" style={{ background: C.proposal }} /> Round-10 live</span>
-              <span className="flex items-center gap-1.5"><span className="w-2.5 h-2.5 rounded-full" style={{ background: C.btc }} /> BTC buy &amp; hold</span>
-            </div>
+        <section className="space-y-4">
+          <SectionHeading
+            title="Equity curve"
+            description="Previous is the round-9 configuration; Round-10 live adds short ATR and momentum filters plus a 10% disaster cap. Series are indexed to 100."
+          />
+          <div className="panel p-5">
+            {data.equity.length === 0 ? (
+              <EmptyState title="No equity data" hint="Run the backtest to produce the curve." />
+            ) : (
+              <ResponsiveContainer width="100%" height={340}>
+                <LineChart data={data.equity} margin={{ top: 8, right: wide ? 150 : 12, bottom: 0, left: 0 }}>
+                  <XAxis
+                    dataKey="date"
+                    tickFormatter={axisDate}
+                    tick={AXIS_TICK}
+                    tickLine={false}
+                    axisLine={false}
+                    minTickGap={48}
+                  />
+                  <YAxis
+                    tick={AXIS_TICK}
+                    tickLine={false}
+                    axisLine={false}
+                    width={52}
+                    tickFormatter={(v) => `${v}%`}
+                  />
+                  <Tooltip
+                    isAnimationActive={false}
+                    content={({ active, payload, label }) => {
+                      if (!active || !payload?.length) return null;
+                      const rows: TipRow[] = SERIES.map((s) => ({
+                        name: s.name,
+                        swatch: s.color,
+                        value: `${fmt(payload.find((p) => p.dataKey === s.key)?.value as number, 1)}%`,
+                      }));
+                      return <ChartTip title={String(label)} rows={rows} />;
+                    }}
+                  />
+                  <ReferenceLine y={0} stroke="var(--foreground)" strokeOpacity={0.28} />
+                  {SERIES.map((s) => (
+                    <Line
+                      key={s.key}
+                      type="monotone"
+                      dataKey={s.key}
+                      stroke={s.color}
+                      strokeWidth={s.key === "proposal" ? 2 : 1.5}
+                      strokeDasharray={s.key === "btc_hold" ? "4 4" : undefined}
+                      dot={false}
+                      isAnimationActive={false}
+                    >
+                      {wide && (
+                        <LabelList
+                          dataKey={s.key}
+                          content={<EndLabel last={last} text={s.name} color={s.color} />}
+                        />
+                      )}
+                    </Line>
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+            )}
+            {/* Narrow screens have no room for end labels */}
+            {!wide && (
+              <ul className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                {SERIES.map((s) => (
+                  <li key={s.key} className="flex items-center gap-1.5">
+                    <span aria-hidden="true" className="size-2 rounded-full" style={{ background: s.color }} />
+                    {s.name}
+                  </li>
+                ))}
+              </ul>
+            )}
           </div>
         </section>
 
-        {/* 02 — Risk + folds */}
-        <section className="animate-fade-in-up opacity-0 stagger-4">
-          <SectionHeading index="02 — Risk" title="Drawdown, folds, costs" />
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="glass rounded-2xl p-5">
-              <div className="flex items-center gap-2 mb-4">
-                <TrendingUp className="w-4 h-4 text-muted-foreground" />
-                <h3 className="text-sm font-semibold text-foreground">Round-10 live - drawdown</h3>
-              </div>
+        <section className="space-y-4">
+          <SectionHeading title="Risk" description="Drawdown over time, how each year held up, and what higher trading costs would do." />
+          <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="panel p-5">
+              <h3 className="text-sm font-medium text-foreground">Round-10 live drawdown</h3>
               <ResponsiveContainer width="100%" height={220}>
-                <AreaChart data={data.drawdown} margin={{ top: 5, right: 10, bottom: 0, left: -10 }}>
-                  <defs>
-                    <linearGradient id="ddGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="0%" stopColor={C.loss} stopOpacity={0.35} />
-                      <stop offset="100%" stopColor={C.loss} stopOpacity={0.05} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke="rgba(236,231,219,0.05)" vertical={false} />
-                  <XAxis dataKey="date" stroke="rgba(236,231,219,0.35)" fontSize={11} tickLine={false} axisLine={false} minTickGap={48} />
-                  <YAxis stroke="rgba(236,231,219,0.35)" fontSize={11} tickLine={false} axisLine={false} width={40} tickFormatter={(v) => `${v}%`} />
-                  <Tooltip contentStyle={tooltipStyle} labelStyle={tooltipLabelStyle} itemStyle={tooltipItemStyle} formatter={(v) => `${Number(v).toFixed(2)}%`} />
-                  <Area type="monotone" dataKey="dd" name="Drawdown" stroke={C.loss} strokeWidth={1.5} fill="url(#ddGrad)" isAnimationActive={false} />
+                <AreaChart data={drawdown} margin={{ top: 8, right: 12, bottom: 0, left: 0 }}>
+                  <XAxis
+                    dataKey="date"
+                    tickFormatter={axisDate}
+                    tick={AXIS_TICK}
+                    tickLine={false}
+                    axisLine={false}
+                    minTickGap={48}
+                  />
+                  <YAxis
+                    tick={AXIS_TICK}
+                    tickLine={false}
+                    axisLine={false}
+                    width={52}
+                    domain={[(min: number) => Math.floor(min), 0]}
+                    tickFormatter={(v) => `${v}%`}
+                  />
+                  <Tooltip
+                    isAnimationActive={false}
+                    content={({ active, payload, label }) => {
+                      const value = payload?.[0]?.value as number | undefined;
+                      if (!active || value === undefined) return null;
+                      return <ChartTip title={String(label)} rows={[{ name: "Drawdown", value: `${Math.abs(value).toFixed(2)}%`, tone: "text-loss" }]} />;
+                    }}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="dd"
+                    stroke="var(--loss)"
+                    strokeWidth={1.5}
+                    fill="var(--loss)"
+                    fillOpacity={0.08}
+                    isAnimationActive={false}
+                  />
                 </AreaChart>
               </ResponsiveContainer>
             </div>
 
-            <div className="glass rounded-2xl p-5">
-              <h3 className="text-sm font-semibold text-foreground mb-4">Yearly folds &amp; cost stress</h3>
-              <div className="space-y-2 mb-5">
-                {data.folds.map((f) => (
-                  <div key={f.name} className="flex items-center justify-between glass-table-row rounded-xl px-4 py-2.5">
-                    <span className="text-xs text-muted-foreground">{f.name}</span>
-                    <div className="flex items-center gap-4 text-sm font-mono">
-                      <span className={f.return_pct > 0 ? "text-emerald-400" : "text-red-400"}>
-                        {fmt(f.return_pct, 1, "%")}
+            <div className="panel space-y-6 p-5">
+              <div>
+                <h3 className="mb-2 text-sm font-medium text-foreground">Yearly folds</h3>
+                <ul className="divide-y divide-border/60">
+                  {data.folds.map((f) => (
+                    <li key={f.name} className="flex items-center justify-between gap-4 py-2 text-[13px]">
+                      <span className="text-muted-foreground">{f.name}</span>
+                      <span className="flex items-center gap-4 font-mono">
+                        <span className={f.return_pct > 0 ? "text-profit" : "text-loss"}>{pct(f.return_pct)}</span>
+                        <span className="text-xs text-muted-foreground">
+                          DD {pct(f.dd_pct)} · SR {fmt(f.sharpe, 2)}
+                        </span>
                       </span>
-                      <span className="text-muted-foreground text-xs">
-                        DD {fmt(f.dd_pct, 1, "%")} · SR {fmt(f.sharpe, 2)}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div>
+                <h3 className="mb-2 text-sm font-medium text-foreground">Cost stress</h3>
+                <ul className="divide-y divide-border/60">
+                  {data.cost_stress.map((c) => (
+                    <li key={c.label} className="flex items-center justify-between gap-4 py-2 text-[13px]">
+                      <span className="truncate text-muted-foreground">{c.label}</span>
+                      <span className="flex items-center gap-4 font-mono">
+                        <span className={c.return_pct >= 0 ? "text-profit" : "text-loss"}>{pct(c.return_pct, 0)}</span>
+                        <span className="text-xs text-muted-foreground">PF {fmt(c.pf, 2)}</span>
                       </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <p className="text-xs text-muted-foreground mb-2">Round-trip cost stress (full window)</p>
-              <div className="space-y-2">
-                {data.cost_stress.map((c) => (
-                  <div key={c.label} className="flex items-center justify-between glass-table-row rounded-xl px-4 py-2.5">
-                    <span className="text-xs text-muted-foreground">{c.label}</span>
-                    <div className="flex items-center gap-4 text-sm font-mono">
-                      <span className="text-emerald-400">{fmt(c.return_pct, 0, "%")}</span>
-                      <span className="text-muted-foreground text-xs">PF {fmt(c.pf, 2)}</span>
-                    </div>
-                  </div>
-                ))}
+                    </li>
+                  ))}
+                </ul>
               </div>
             </div>
           </div>
         </section>
 
-        {/* 03 — Window comparison */}
-        <section className="animate-fade-in-up opacity-0 stagger-5">
-          <SectionHeading index="03 - Windows" title="Round-10 live vs previous" />
-          <div className="glass rounded-2xl overflow-hidden">
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead>
-                  <tr className="glass-table-header">
-                    {["Window", "Config", "Return", "Max DD", "Sharpe", "PF", "Trades", "Win rate", "Avg R"].map((h) => (
-                      <th key={h} className="text-left py-3 px-4 text-[11px] font-semibold text-muted-foreground uppercase tracking-wider whitespace-nowrap">
-                        {h}
-                      </th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {([
-                    ["full", "Full 3 years"],
-                    ["train", "Train · ≤ 2025-04"],
-                    ["holdout", "Holdout · > 2025-04"],
-                    ["recent", "Recent · since Jul 26"],
-                  ] as const).map(([key, label]) =>
-                    (["deployed", "proposal"] as const).map((s, i) => {
-                      const m: BacktestWindowMetrics = data.metrics[key][s];
-                      return (
-                        <tr key={`${key}-${s}`} className="glass-table-row">
-                          <td className="py-3 px-4 text-muted-foreground whitespace-nowrap">
-                            {i === 0 ? label : ""}
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className={s === "deployed" ? "text-[#d9a441] font-semibold" : "text-emerald-400 font-semibold"}>
-                              {s === "deployed" ? "Previous (R9)" : "Round-10 live"}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 font-mono">
-                            <span className={m.ret > 0 ? "text-emerald-400" : "text-red-400"}>
-                              {fmt(m.ret, 1, "%")}
-                            </span>
-                          </td>
-                          <td className="py-3 px-4 font-mono text-red-400/80">{fmt(-m.dd, 1, "%")}</td>
-                          <td className="py-3 px-4 font-mono">{fmt(m.sharpe, 2)}</td>
-                          <td className="py-3 px-4 font-mono">{fmt(m.pf, 2)}</td>
-                          <td className="py-3 px-4 font-mono text-muted-foreground">{m.trades.toLocaleString()}</td>
-                          <td className="py-3 px-4 font-mono text-muted-foreground">{fmt(m.win, 1, "%")}</td>
-                          <td className="py-3 px-4 font-mono text-muted-foreground">{fmt(m.avg_r, 3)}</td>
-                        </tr>
-                      );
-                    })
-                  )}
-                </tbody>
-              </table>
-            </div>
+        <section className="space-y-4">
+          <SectionHeading title="Windows" description="Round-10 live against the previous configuration, per evaluation window." />
+          <div className="panel overflow-hidden rounded-2xl">
+            <Table>
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead>Window</TableHead>
+                  <TableHead>Configuration</TableHead>
+                  <TableHead className="text-right">Return</TableHead>
+                  <TableHead className="text-right">Max DD</TableHead>
+                  <TableHead className="text-right">Sharpe</TableHead>
+                  <TableHead className="text-right">PF</TableHead>
+                  <TableHead className="text-right">Trades</TableHead>
+                  <TableHead className="text-right">Win rate</TableHead>
+                  <TableHead className="text-right">Avg R</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {WINDOWS.flatMap(([key, label]) =>
+                  (["deployed", "proposal"] as const).map((s, i) => {
+                    const m: BacktestWindowMetrics = data.metrics[key][s];
+                    return (
+                      <TableRow key={`${key}-${s}`}>
+                        {i === 0 && (
+                          <TableCell rowSpan={2} className="font-medium text-foreground">
+                            {label}
+                          </TableCell>
+                        )}
+                        <TableCell>
+                          <span
+                            className="inline-flex items-center gap-1.5 font-medium"
+                            style={{ color: s === "deployed" ? "var(--primary)" : "var(--profit)" }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              className="size-2 rounded-full"
+                              style={{ background: "currentColor" }}
+                            />
+                            {s === "deployed" ? "Previous (R9)" : "Round-10 live"}
+                          </span>
+                        </TableCell>
+                        <TableCell className={cn("text-right font-mono", m.ret > 0 ? "text-profit" : "text-loss")}>
+                          {pct(m.ret)}
+                        </TableCell>
+                        <TableCell className="text-right font-mono text-loss/90">{pct(-m.dd)}</TableCell>
+                        <TableCell className="text-right font-mono">{fmt(m.sharpe, 2)}</TableCell>
+                        <TableCell className="text-right font-mono">{fmt(m.pf, 2)}</TableCell>
+                        <TableCell className="text-right font-mono text-muted-foreground">{m.trades.toLocaleString()}</TableCell>
+                        <TableCell className="text-right font-mono text-muted-foreground">{pct(m.win)}</TableCell>
+                        <TableCell className="text-right font-mono text-muted-foreground">{fmt(m.avg_r, 3)}</TableCell>
+                      </TableRow>
+                    );
+                  })
+                )}
+              </TableBody>
+            </Table>
           </div>
         </section>
 
-        {/* 04 — Config + rounds */}
-        <section className="animate-fade-in-up opacity-0 stagger-6">
-          <SectionHeading index="04 — Research" title="Deployed configuration & rounds" />
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <div className="glass rounded-2xl p-5">
-              <div className="flex items-center gap-2 mb-4">
-                <CheckCircle2 className="w-4 h-4 text-[#d9a441]" />
-                <h3 className="text-sm font-semibold text-foreground">Deployed configuration</h3>
-              </div>
-              <div className="space-y-2.5">
-                {Object.entries(data.config.params).map(([k, v]) => (
-                  <div key={k} className="flex items-start justify-between gap-4 text-xs">
-                    <span className="text-muted-foreground capitalize whitespace-nowrap">{k.replace(/_/g, " ")}</span>
-                    <span className="text-foreground text-right font-medium">{v}</span>
-                  </div>
-                ))}
-              </div>
-            </div>
+        <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <div className="panel p-5">
+            <SectionHeading title="Deployed configuration" description="Parameters the live bot runs." />
+            <dl className="mt-4 divide-y divide-border/60">
+              {Object.entries(data.config.params).map(([k, v]) => (
+                <div key={k} className="flex items-baseline justify-between gap-4 py-2 text-[13px]">
+                  <dt className="text-muted-foreground">{k.replace(/_/g, " ")}</dt>
+                  <dd className="font-mono text-foreground">{String(v)}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
 
-            <div className="glass rounded-2xl p-5">
-              <div className="flex items-center gap-2 mb-4">
-                <FlaskConical className="w-4 h-4 text-[#d9a441]" />
-                <h3 className="text-sm font-semibold text-foreground">Research rounds — 500+ experiments</h3>
-              </div>
-              <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
-                {data.rounds.map((r) => (
-                  <div key={r.round} className="glass-table-row rounded-xl px-4 py-3">
-                    <div className="flex items-center gap-2 mb-1">
-                      <Badge variant="outline" className="text-[10px] border-[#d9a441]/40 text-[#d9a441] bg-[#d9a441]/5">
-                        {r.round}
-                      </Badge>
-                      <span className="text-xs font-semibold text-foreground">{r.title}</span>
-                    </div>
-                    <p className="text-xs text-muted-foreground leading-relaxed">{r.result}</p>
+          <div className="panel p-5">
+            <SectionHeading title="Research rounds" description={`${data.rounds.length} rounds and more than 500 experiments.`} />
+            <ol className="mt-4 space-y-4">
+              {data.rounds.map((r) => (
+                <li key={r.round} className="flex gap-3">
+                  <span className="w-8 shrink-0 pt-0.5 font-mono text-xs font-medium text-primary">{r.round}</span>
+                  <div className="min-w-0">
+                    <p className="text-[13px] font-medium text-foreground">{r.title}</p>
+                    <p className="mt-0.5 text-[13px] leading-relaxed text-muted-foreground">{r.result}</p>
                   </div>
-                ))}
-              </div>
-            </div>
+                </li>
+              ))}
+            </ol>
           </div>
         </section>
 
-        {/* Rejected ideas */}
-        <div className="glass rounded-2xl p-5 animate-fade-in-up opacity-0 stagger-6">
-          <div className="flex items-center gap-2 mb-4">
-            <XCircle className="w-4 h-4 text-red-400/80" />
-            <h3 className="text-sm font-semibold text-foreground">
-              Tested &amp; rejected — so we never re-test blind
-            </h3>
+        <section className="space-y-4">
+          <SectionHeading title="Tested and rejected" description="Kept so no idea is re-tested blind." />
+          <div className="panel p-5">
+            <ul className="divide-y divide-border/60">
+              {data.rejected.map((r) => (
+                <li key={r.idea} className="grid grid-cols-1 gap-x-8 gap-y-0.5 py-2.5 text-[13px] sm:grid-cols-[minmax(0,1fr)_minmax(0,1.4fr)]">
+                  <span className="font-medium text-foreground">{r.idea}</span>
+                  <span className="text-muted-foreground">{r.reason}</span>
+                </li>
+              ))}
+            </ul>
           </div>
-          <div className="space-y-2">
-            {data.rejected.map((r) => (
-              <div key={r.idea} className="flex items-start justify-between gap-4 glass-table-row rounded-xl px-4 py-2.5">
-                <span className="text-xs text-foreground font-medium">{r.idea}</span>
-                <span className="text-xs text-muted-foreground text-right">{r.reason}</span>
-              </div>
-            ))}
-          </div>
-        </div>
+        </section>
 
-        <p className="text-center text-xs text-muted-foreground">
-          Historical simulations with 0.16% round-trip costs, next-open entries, conservative
-          SL-first fills and survivorship-biased universes — past performance does not guarantee
+        <p className="max-w-3xl text-xs leading-relaxed text-muted-foreground">
+          Historical simulation with 0.16% round-trip costs, next-open entries, conservative
+          stop-first fills and a survivorship-biased universe. Past performance does not predict
           future results.
         </p>
       </div>

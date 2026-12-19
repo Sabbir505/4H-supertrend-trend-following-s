@@ -1,27 +1,21 @@
 "use client";
 
-import { useId } from "react";
-
 interface SparklineProps {
   closes: number[];
   /** Reference price (signal entry) drawn as a dashed level line. */
   entry?: number;
-  /** Drives stroke/fill color: green for profit, red for loss. */
+  /** Drives stroke/fill colour: green for profit, red for loss. */
   positive: boolean;
   className?: string;
 }
 
-const UP_COLOR = "#34d399"; // emerald-400
-const DOWN_COLOR = "#f87171"; // red-400
-
 /**
  * Lightweight price sparkline. Rendered as SVG with preserveAspectRatio="none"
  * so it stretches to its container; vector-effect keeps the stroke width
- * uniform despite the non-uniform scale.
+ * uniform despite the non-uniform scale. Colours come from the theme's P&L
+ * tokens, so it reads correctly in light and dark mode.
  */
 export function Sparkline({ closes, entry, positive, className }: SparklineProps) {
-  const gradientId = useId();
-
   if (!closes || closes.length < 2) return null;
 
   const W = 100;
@@ -43,7 +37,7 @@ export function Sparkline({ closes, entry, positive, className }: SparklineProps
     .join(" ");
   const areaPath = `${linePath} L${W},${H} L0,${H} Z`;
 
-  const color = positive ? UP_COLOR : DOWN_COLOR;
+  const color = positive ? "var(--profit)" : "var(--loss)";
 
   // Entry level line, only when it falls inside the visible window.
   let entryY: number | null = null;
@@ -58,13 +52,7 @@ export function Sparkline({ closes, entry, positive, className }: SparklineProps
       className={className}
       aria-hidden="true"
     >
-      <defs>
-        <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stopColor={color} stopOpacity="0.25" />
-          <stop offset="100%" stopColor={color} stopOpacity="0" />
-        </linearGradient>
-      </defs>
-      <path d={areaPath} fill={`url(#${gradientId})`} />
+      <path d={areaPath} fill={color} fillOpacity="0.08" />
       <path
         d={linePath}
         fill="none"
@@ -80,7 +68,7 @@ export function Sparkline({ closes, entry, positive, className }: SparklineProps
           x2={W}
           y1={entryY.toFixed(2)}
           y2={entryY.toFixed(2)}
-          stroke="rgba(255,255,255,0.28)"
+          stroke="var(--muted-foreground)"
           strokeWidth="1"
           strokeDasharray="3 3"
           vectorEffect="non-scaling-stroke"

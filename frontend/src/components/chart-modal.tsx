@@ -39,6 +39,7 @@ export function ChartModal({
         onClose={onClose}
         monitored={monitored}
         onToggleMonitor={onToggleMonitor}
+        revealSignal
         className="h-full"
       />
     </div>
